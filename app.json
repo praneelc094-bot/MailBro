@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Hey Mail",
+    "slug": "hey-mail",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.praneelstg.heymail",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-secure-store",
+      "expo-sqlite",
+      "llama.rn"
+    ],
+    "scheme": "heymail",
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "ea300536-51c9-40df-a714-a9f93c37758d"
+      }
+    },
+    "owner": "praneelstg"
+  }
+}

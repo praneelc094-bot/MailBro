@@ -147,7 +147,9 @@ export function useInbox() {
       if (savedRules.status === 'fulfilled') setRules(savedRules.value);
 
       const cached = await loadCachedMails(connectedList(restored)).catch(() => null);
-      if (cached) {
+      if (cached && cached.mails.length > 0) {
+        // Leave out mails handled after this list was saved.
+        await actionQueue.loadDoneSince(cached.fetchedAt).catch(() => undefined);
         lastFetch.current = { mails: cached.mails, startedAt: cached.fetchedAt };
         setServerMails(cached.mails);
         setFetchStartedAt(cached.fetchedAt);

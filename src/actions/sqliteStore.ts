@@ -68,6 +68,15 @@ export const sqliteActionStore: ActionStore = {
     return rows.map(toRecord);
   },
 
+  async loadDoneSince(time) {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<Row>(
+      `SELECT * FROM actions WHERE status = 'done' AND settled_at >= ? ORDER BY id`,
+      time,
+    );
+    return rows.map(toRecord);
+  },
+
   async get(id) {
     const db = await getDatabase();
     const row = await db.getFirstAsync<Row>('SELECT * FROM actions WHERE id = ?', id);

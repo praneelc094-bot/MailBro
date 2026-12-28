@@ -54,6 +54,19 @@ export class ActionQueue {
     return this.loaded;
   }
 
+  /**
+   * Read back actions confirmed since a saved mail list was fetched. That list still
+   * holds the mails they removed, so without them those mails would reappear when
+   * the app is reopened offline.
+   */
+  async loadDoneSince(fetchStartedAt: number): Promise<void> {
+    await this.load();
+    for (const record of await this.store.loadDoneSince(fetchStartedAt - SETTLE_GRACE_MS)) {
+      if (!this.actions.has(record.id)) this.actions.set(record.id, record);
+    }
+    this.emit();
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => {

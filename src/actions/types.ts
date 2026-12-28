@@ -38,6 +38,8 @@ export type ActionPatch = Partial<NewActionRecord>;
 export interface ActionStore {
   /** Pending actions and undismissed failures, oldest first. */
   loadOpen(): Promise<ActionRecord[]>;
+  /** Actions the server confirmed at or after `time`, oldest first. */
+  loadDoneSince(time: number): Promise<ActionRecord[]>;
   get(id: number): Promise<ActionRecord | null>;
   insert(record: NewActionRecord): Promise<number>;
   update(id: number, patch: ActionPatch): Promise<void>;

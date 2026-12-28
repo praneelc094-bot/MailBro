@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { formatReceived } from '../lib/text';
+import { formatDeadline, type Deadline } from '../mail/deadline';
 import type { ActionKind, MailSummary } from '../mail/types';
 import { PROVIDER_INFO } from './providers';
 
@@ -15,13 +16,23 @@ type Props = {
   mail: MailSummary;
   /** One-line summary from the on-device model, once it has one. */
   summary?: string;
+  /** What the mail wants done by when, if it says and that hasn't passed. */
+  deadline?: Deadline | null;
   selected: boolean;
   onPress: (mail: MailSummary) => void;
   onAction: (kind: ActionKind, mail: MailSummary) => void;
   onSenderRule: (mail: MailSummary) => void;
 };
 
-export const MailRow = memo(function MailRow({ mail, summary, selected, onPress, onAction, onSenderRule }: Props) {
+export const MailRow = memo(function MailRow({
+  mail,
+  summary,
+  deadline,
+  selected,
+  onPress,
+  onAction,
+  onSenderRule,
+}: Props) {
   const info = PROVIDER_INFO[mail.provider];
   return (
     <View style={selected && styles.selected}>
@@ -30,7 +41,7 @@ export const MailRow = memo(function MailRow({ mail, summary, selected, onPress,
         style={styles.row}
         accessibilityRole="button"
         accessibilityState={{ expanded: selected }}
-        accessibilityLabel={`${info.label}. From ${mail.fromName}. ${mail.subject}`}
+        accessibilityLabel={`${info.label}. From ${mail.fromName}. ${mail.subject}${deadline ? `. Deadline ${formatDeadline(deadline)}` : ''}`}
         accessibilityHint={selected ? 'Hides the actions' : 'Shows actions for this mail'}
       >
         <View style={[styles.stripe, { backgroundColor: info.color }]} />
@@ -44,6 +55,7 @@ export const MailRow = memo(function MailRow({ mail, summary, selected, onPress,
           <Text style={styles.subject} numberOfLines={1}>
             {mail.subject}
           </Text>
+          {deadline ? <Text style={styles.deadline}>⏰ Deadline: {formatDeadline(deadline)}</Text> : null}
           {summary ? (
             <Text style={styles.summary} numberOfLines={selected ? 3 : 2} accessibilityLabel={`Summary: ${summary}`}>
               ✦ {summary}
@@ -125,6 +137,11 @@ const styles = StyleSheet.create({
   subject: {
     fontSize: 14,
     color: '#222',
+  },
+  deadline: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#8A5A00',
   },
   summary: {
     fontSize: 13,

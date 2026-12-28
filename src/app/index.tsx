@@ -19,8 +19,10 @@ import { RulesSheet } from '../components/RulesSheet';
 import { SenderRuleSheet } from '../components/SenderRuleSheet';
 import { SyncStatus } from '../components/SyncStatus';
 import { UndoBar } from '../components/UndoBar';
+import { useDeadlines } from '../hooks/useDeadlines';
 import { useInbox } from '../hooks/useInbox';
 import { useSummaries } from '../hooks/useSummaries';
+import type { Deadline } from '../mail/deadline';
 import { describeSenders, type MailGroup } from '../mail/grouping';
 import { mailKey, type ActionKind, type MailCategory, type MailSummary, type ProviderId } from '../mail/types';
 
@@ -31,6 +33,11 @@ const BATCH_VERB: Partial<Record<ActionKind, string>> = {
   archive: 'Archive',
   trash: 'Move to Trash',
 };
+
+/** A deadline that hasn't passed yet. */
+function upcoming(deadline: Deadline | null | undefined) {
+  return deadline && deadline.at >= Date.now() ? deadline : null;
+}
 
 function Separator() {
   return <View style={styles.separator} />;
@@ -53,6 +60,7 @@ export default function Inbox() {
   const ordered = useMemo(() => inbox.groups.flatMap((g) => g.mails), [inbox.groups]);
   const ai = useSummaries(ordered);
   const { summaries } = ai;
+  const deadlines = useDeadlines(ordered);
 
   const sections = useMemo(
     () =>
@@ -116,13 +124,14 @@ export default function Inbox() {
       <MailRow
         mail={item}
         summary={summaries.get(mailKey(item))}
+        deadline={upcoming(deadlines.get(mailKey(item)))}
         selected={selectedKey === mailKey(item)}
         onPress={toggleMail}
         onAction={act}
         onSenderRule={setRuleFor}
       />
     ),
-    [selectedKey, summaries, toggleMail, act],
+    [selectedKey, summaries, deadlines, toggleMail, act],
   );
 
   const renderSectionHeader = useCallback(

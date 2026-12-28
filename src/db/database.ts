@@ -53,6 +53,17 @@ const MIGRATIONS: string[] = [
      created_at  INTEGER NOT NULL,
      PRIMARY KEY (provider, account, id)
    );`,
+
+  // 4: deadlines found in mails; due_at is NULL for a mail checked and found to have none
+  `CREATE TABLE deadlines (
+     provider    TEXT    NOT NULL,
+     account     TEXT    NOT NULL,
+     id          TEXT    NOT NULL,
+     due_at      INTEGER,
+     has_time    INTEGER NOT NULL DEFAULT 0,
+     checked_at  INTEGER NOT NULL,
+     PRIMARY KEY (provider, account, id)
+   );`,
 ];
 
 async function open(): Promise<SQLiteDatabase> {

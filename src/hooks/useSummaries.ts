@@ -5,13 +5,8 @@ import { findModel, importModel, removeModel, type ModelInfo } from '../ai/model
 import { summariesSupported } from '../ai/native';
 import { releaseModel, summarize, SummaryInterrupted } from '../ai/summarizer';
 import { loadSummaries, saveSummary } from '../ai/summaryStore';
-import { createGmailProvider } from '../mail/gmail';
-import { createOutlookProvider } from '../mail/outlook';
+import { getMailText } from '../mail/mailText';
 import { mailKey, type MailSummary } from '../mail/types';
-
-function providerFor(mail: MailSummary) {
-  return mail.provider === 'gmail' ? createGmailProvider(mail.account) : createOutlookProvider(mail.account);
-}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -86,7 +81,7 @@ export function useSummaries(mails: MailSummary[]) {
         // The full text gives better summaries; offline, the preview has to do.
         let text = next.snippet;
         try {
-          text = (await providerFor(next).getText(next.id)) || next.snippet;
+          text = (await getMailText(next)) || next.snippet;
         } catch {
           // keep the snippet
         }

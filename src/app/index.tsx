@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,12 +19,15 @@ import { RulesSheet } from '../components/RulesSheet';
 import { SenderRuleSheet } from '../components/SenderRuleSheet';
 import { SyncStatus } from '../components/SyncStatus';
 import { UndoBar } from '../components/UndoBar';
+import { VoiceBar } from '../components/VoiceBar';
 import { useDeadlines } from '../hooks/useDeadlines';
 import { useInbox } from '../hooks/useInbox';
 import { useSummaries } from '../hooks/useSummaries';
+import { useVoice } from '../hooks/useVoice';
 import type { Deadline } from '../mail/deadline';
 import { describeSenders, type MailGroup } from '../mail/grouping';
 import { mailKey, type ActionKind, type MailCategory, type MailSummary, type ProviderId } from '../mail/types';
+import { voiceSupported } from '../voice/native';
 
 const PROVIDERS: ProviderId[] = ['gmail', 'outlook'];
 
@@ -59,8 +62,13 @@ export default function Inbox() {
   // Summarise in the order mails are shown: Primary first, newest first.
   const ordered = useMemo(() => inbox.groups.flatMap((g) => g.mails), [inbox.groups]);
   const ai = useSummaries(ordered);
-  const { summaries } = ai;
+  const { summaries, setPaused } = ai;
   const deadlines = useDeadlines(ordered);
+  const voice = useVoice(
+    useMemo(() => ({ groups: inbox.groups, summaries, deadlines }), [inbox.groups, summaries, deadlines]),
+  );
+  const voiceBusy = voice.phase !== 'idle';
+  useEffect(() => setPaused(voiceBusy), [setPaused, voiceBusy]);
 
   const sections = useMemo(
     () =>
@@ -239,6 +247,15 @@ export default function Inbox() {
         />
       ) : null}
 
+      {voiceSupported && anyConnected ? (
+        <VoiceBar
+          phase={voice.phase}
+          caption={voice.caption}
+          raised={inbox.lastAction !== null}
+          onPress={voice.tap}
+        />
+      ) : null}
+
       {ruleFor ? (
         <SenderRuleSheet
           mail={ruleFor}
@@ -270,8 +287,8 @@ const styles = StyleSheet.create({
   },
   list: {
     paddingHorizontal: 16,
-    // Room for the undo bar, so it never covers the last mail.
-    paddingBottom: 96,
+    // Room for the undo bar and mic button, so they never cover the last mail.
+    paddingBottom: 168,
   },
   header: {
     paddingTop: 12,

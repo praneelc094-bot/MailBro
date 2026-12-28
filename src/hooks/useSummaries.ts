@@ -32,6 +32,7 @@ export function useSummaries(mails: MailSummary[]) {
   const summariesRef = useRef(summaries);
   const skipped = useRef(new Set<string>());
   const running = useRef(false);
+  const paused = useRef(false);
   useEffect(() => {
     mailsRef.current = mails;
   }, [mails]);
@@ -70,7 +71,7 @@ export function useSummaries(mails: MailSummary[]) {
     try {
       for (;;) {
         const current = modelRef.current;
-        if (!current || AppState.currentState !== 'active') break;
+        if (!current || paused.current || AppState.currentState !== 'active') break;
         const next = mailsRef.current.find((m) => {
           const key = mailKey(m);
           return !summariesRef.current.has(key) && !skipped.current.has(key);
@@ -117,6 +118,15 @@ export function useSummaries(mails: MailSummary[]) {
   useEffect(() => {
     if (model && appActive && !error && !importing) void run();
   }, [model, appActive, error, importing, mails, run]);
+
+  /** Hold off while something else needs the processor, such as listening to the user. */
+  const setPaused = useCallback(
+    (value: boolean) => {
+      paused.current = value;
+      if (!value && !error && !importing) void run();
+    },
+    [error, importing, run],
+  );
 
   const importModelFile = useCallback(async () => {
     setImporting(true);
@@ -167,5 +177,6 @@ export function useSummaries(mails: MailSummary[]) {
     importModelFile,
     deleteModel,
     retry,
+    setPaused,
   };
 }

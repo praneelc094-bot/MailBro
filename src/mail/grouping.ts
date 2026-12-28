@@ -45,7 +45,7 @@ export function ruleCategory(address: string, rules: ReadonlyMap<string, MailCat
   return undefined;
 }
 
-function countSenders(mails: MailSummary[]): SenderCount[] {
+export function countSenders(mails: MailSummary[]): SenderCount[] {
   const byAddress = new Map<string, SenderCount>();
   for (const mail of mails) {
     const key = mail.fromAddress.toLowerCase();

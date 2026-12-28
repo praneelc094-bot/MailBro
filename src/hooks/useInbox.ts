@@ -21,7 +21,7 @@ type Accounts = Record<ProviderId, string | null>;
 type Errors = Partial<Record<ProviderId, string>>;
 
 /** The most recent action, offered for undo. */
-export type LastAction = { ids: number[]; kind: ActionKind; count: number };
+export type LastAction = { ids: number[]; kind: ActionKind; count: number; mails: MailSummary[] };
 
 /** How often to retry queued changes while some are waiting. */
 const RETRY_INTERVAL_MS = 30_000;
@@ -82,6 +82,8 @@ export function useInbox() {
   const [busy, setBusy] = useState<ProviderId | null>(null);
   const [lastAction, setLastAction] = useState<LastAction | null>(null);
   const [rules, setRules] = useState<SenderRule[]>([]);
+  /** Everything done since the app started and not undone, oldest first. */
+  const history = useRef<LastAction[]>([]);
   const accountsRef = useRef(accounts);
   const lastFetch = useRef<{ mails: MailSummary[]; startedAt: number }>({ mails: [], startedAt: 0 });
 
@@ -230,24 +232,48 @@ export function useInbox() {
     [load],
   );
 
-  /** Trash, archive or mark read: applied on screen at once, sent in the background. */
-  const perform = useCallback(async (kind: ActionKind, targets: MailSummary[]) => {
-    if (targets.length === 0) return;
+  /**
+   * Trash, archive or mark read: applied on screen at once, sent in the background.
+   * False if it couldn't be saved, in which case nothing was changed.
+   */
+  const perform = useCallback(async (kind: ActionKind, targets: MailSummary[]): Promise<boolean> => {
+    if (targets.length === 0) return false;
     try {
       const records = await actionQueue.perform(kind, targets);
-      setLastAction({ ids: records.map((r) => r.id), kind, count: targets.length });
+      const action = { ids: records.map((r) => r.id), kind, count: targets.length, mails: targets };
+      history.current.push(action);
+      setLastAction(action);
+      return true;
     } catch (error) {
       // Only reachable if the on-device database fails; nothing was changed.
       const provider = targets[0].provider;
       setErrors((prev) => ({ ...prev, [provider]: `Couldn't save that change: ${describeError(provider, error)}` }));
+      return false;
     }
   }, []);
 
+  /** Reverse one action. False if there was nothing left to reverse. */
+  const reverse = useCallback(async (action: LastAction): Promise<boolean> => {
+    history.current = history.current.filter((a) => a !== action);
+    setLastAction((shown) => (shown === action ? null : shown));
+    let undone = false;
+    for (const id of action.ids) undone = (await actionQueue.undo(id)) || undone;
+    return undone;
+  }, []);
+
   const undoLast = useCallback(async () => {
-    if (!lastAction) return;
-    setLastAction(null);
-    for (const id of lastAction.ids) await actionQueue.undo(id);
-  }, [lastAction]);
+    if (lastAction) await reverse(lastAction);
+  }, [lastAction, reverse]);
+
+  /**
+   * Undo the newest action, even after the on-screen offer has gone.
+   * Returns the mails put back, or null if there was nothing to undo.
+   */
+  const undoNewest = useCallback(async (): Promise<MailSummary[] | null> => {
+    // Only ever the newest: skipping one that can't be undone would undo something unexpected.
+    const action = history.current.at(-1);
+    return action && (await reverse(action)) ? action.mails : null;
+  }, [reverse]);
 
   const dismissUndo = useCallback(() => setLastAction(null), []);
 
@@ -269,6 +295,7 @@ export function useInbox() {
     perform,
     lastAction,
     undoLast,
+    undoNewest,
     dismissUndo,
     pending,
     failures,

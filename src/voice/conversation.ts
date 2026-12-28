@@ -1,0 +1,420 @@
+import { CATEGORY_LABEL, countSenders, type MailGroup, type SenderCount } from '../mail/grouping';
+import { mailKey, type MailCategory, type MailSummary } from '../mail/types';
+import {
+  commandPhrases,
+  parseCommand,
+  parseYesNo,
+  YES_NO_PHRASES,
+  type Command,
+  type VoiceAction,
+} from './commands';
+import {
+  countOf,
+  forSpeech,
+  mailDetails,
+  mailLine,
+  NUMBERS,
+  sentence,
+  senderName,
+  spokenSenders,
+  upcomingDeadline,
+  type MailNotes,
+} from './describe';
+import { matchSenders, senderPhrases } from './senders';
+
+/** How many mails are read out before waiting for "next". */
+export const READ_AT_ONCE = 5;
+/** Give up after this many answers in a row that were missing or not understood. */
+const MAX_MISSES = 2;
+
+export type Inbox = MailNotes & { groups: MailGroup[] };
+
+/** An action that has been read back and is waiting for a spoken "yes". */
+type Question = {
+  action: VoiceAction;
+  /** Exactly the mails that were described; nothing else is touched. */
+  mails: MailSummary[];
+  /** It settles the whole group, so sorting moves on to the next one. */
+  whole: boolean;
+  lines: string[];
+};
+
+/** Where the conversation is. Plain data; every reply gives the next one. */
+export type Talk = {
+  /** Groups still to come while sorting; null when not sorting. */
+  queue: MailCategory[] | null;
+  /** What "these" means. */
+  group: MailCategory | null;
+  /** What "it" means: the one mail being talked about. */
+  mail: MailSummary | null;
+  /** What was last read out one by one, for "the second one". */
+  listed: { mails: MailSummary[] } | { senders: SenderCount[] } | null;
+  /** The group being read, for "next". */
+  reading: { label: string; mails: MailSummary[]; offset: number } | null;
+  question: Question | null;
+  /** Mails handled in this conversation, which the inbox may still show for a moment. */
+  handled: ReadonlySet<string>;
+  misses: number;
+  toldAboutUndo: boolean;
+};
+
+export const NEW_TALK: Talk = {
+  queue: null,
+  group: null,
+  mail: null,
+  listed: null,
+  reading: null,
+  question: null,
+  handled: new Set(),
+  misses: 0,
+  toldAboutUndo: false,
+};
+
+export type Effect = { kind: 'act'; question: Question } | { kind: 'undo' };
+
+export type Reply = {
+  /** Spoken one after the other. */
+  lines: string[];
+  talk: Talk;
+  /** To carry out now; `settle` then says how it went. */
+  effect?: Effect;
+  /** The conversation is over: stop listening. */
+  end?: boolean;
+};
+
+const OPTIONS = 'Delete, archive, mark as read, keep, or read them?';
+const WHAT_NOW = 'What should I do with them?';
+const YES_OR_NO = 'Yes or no?';
+
+/** Start listening again later: keep the place for "next" and "it", but drop anything half-finished. */
+export function resume(talk: Talk): Talk {
+  return { ...talk, queue: null, question: null, handled: new Set(), misses: 0 };
+}
+
+/** The groups as they are now, without mails handled a moment ago. */
+function groupsNow(talk: Talk, inbox: Inbox): MailGroup[] {
+  return inbox.groups.flatMap((group) => {
+    const mails = group.mails.filter((m) => !talk.handled.has(mailKey(m)));
+    return mails.length > 0 ? [{ ...group, mails, senders: countSenders(mails) }] : [];
+  });
+}
+
+/** What to listen for at this point. */
+export function phrasesFor(talk: Talk, inbox: Inbox): string[] {
+  if (talk.question) return YES_NO_PHRASES;
+  const groups = groupsNow(talk, inbox);
+  // The current group's senders first: the list is cut off when it gets long.
+  const mails = [
+    ...groups.filter((g) => g.category === talk.group),
+    ...groups.filter((g) => g.category !== talk.group),
+  ].flatMap((g) => g.senders);
+  return commandPhrases(senderPhrases(mails));
+}
+
+/** What to show while listening. */
+export function hintFor(talk: Talk): string {
+  if (talk.question) return `${talk.question.lines.join(' ')} Say “yes” or “no”.`;
+  if (talk.queue) return `${talk.group ? CATEGORY_LABEL[talk.group] : ''}: delete, archive, keep or read them?`;
+  return 'Listening… try “sort my mail”';
+}
+
+/** Move on to the next group that still has mail. */
+function nextGroup(talk: Talk, inbox: Inbox, first = false): Reply {
+  const groups = groupsNow(talk, inbox);
+  const queue = talk.queue ?? [];
+  const at = queue.findIndex((c) => groups.some((g) => g.category === c));
+  if (at < 0) {
+    return {
+      lines: ['That was the last group.'],
+      talk: { ...talk, queue: null, group: null, mail: null, listed: null, reading: null },
+    };
+  }
+  const group = groups.find((g) => g.category === queue[at])!;
+  return {
+    lines: [
+      `${group.label}, ${countOf(group.mails.length, 'mail')}: ${spokenSenders(group.senders)}.`,
+      first ? OPTIONS : WHAT_NOW,
+    ],
+    talk: {
+      ...talk,
+      queue: queue.slice(at + 1),
+      group: group.category,
+      mail: null,
+      listed: { senders: group.senders },
+      reading: null,
+    },
+  };
+}
+
+/** Talk about this group from now on. While sorting, the one being left comes back afterwards. */
+function focus(talk: Talk, category: MailCategory): Talk {
+  if (talk.group === category) return talk;
+  const queue = talk.queue && [...(talk.group ? [talk.group] : []), ...talk.queue.filter((c) => c !== category)];
+  return { ...talk, queue, group: category, mail: null, listed: null, reading: null };
+}
+
+function readOn(talk: Talk, inbox: Inbox, now: number): Reply {
+  const { label, mails, offset } = talk.reading!;
+  const end = Math.min(offset + READ_AT_ONCE, mails.length);
+  const left = mails.length - end;
+  return {
+    lines: [
+      ...(offset === 0 ? [`${label}, ${countOf(mails.length, 'mail')}.`] : []),
+      ...mails.slice(offset, end).map((mail, i) => mailLine(mail, offset + i, inbox, now)),
+      left > 0 ? `${left} more. Say next to hear them.` : `That's all of ${label}.`,
+      ...(left === 0 && talk.queue ? [WHAT_NOW] : []),
+    ],
+    talk: {
+      ...talk,
+      mail: null,
+      listed: { mails: mails.slice(0, end) },
+      reading: left > 0 ? { label, mails, offset: end } : null,
+    },
+  };
+}
+
+/** The numbered senders, for when a name wasn't recognised. */
+function askWhatToKeep(talk: Talk, senders: SenderCount[]): Reply {
+  const listed = senders.slice(0, READ_AT_ONCE);
+  const names = listed.map((s, i) => `${NUMBERS[i]}, ${senderName(s.name)}`);
+  return {
+    lines: ["Sorry, I didn't catch what to keep.", `The senders are: ${names.join('; ')}.`, 'Say it again with a number, like: delete all except number one.'],
+    talk: { ...talk, listed: { senders: listed } },
+  };
+}
+
+function describeMail(mail: MailSummary): string {
+  return `the mail from ${senderName(mail.fromName)}, ${forSpeech(mail.subject) || 'with no subject'}`;
+}
+
+/** Work out exactly which mails are meant, and read that back as a yes-or-no question. */
+function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: Inbox): Reply {
+  const { action, target } = command;
+  const talk = target.category ? focus(before, target.category) : before;
+  const say = (...lines: string[]): Reply => ({ lines, talk });
+
+  const groups = groupsNow(talk, inbox);
+  const group = groups.find((g) => g.category === talk.group);
+  let mails: MailSummary[];
+  let label = '';
+  let whole = false;
+
+  if (target.number !== null) {
+    if (target.sender !== null || command.except !== null) return say("Sorry, I didn't catch that. Try one step at a time.");
+    if (!talk.listed || !('mails' in talk.listed)) return say('Say read them first, then give me the number.');
+    const mail = talk.listed.mails[target.number - 1];
+    if (!mail) return say(`I haven't read out a number ${NUMBERS[target.number - 1]}.`);
+    mails = [mail];
+  } else if (talk.mail && !target.plural && !target.category && !target.sender && command.except === null) {
+    mails = [talk.mail];
+  } else if (group) {
+    ({ mails, label } = group);
+    whole = target.sender === null;
+  } else if (target.category) {
+    return say(`No unread mails in ${CATEGORY_LABEL[target.category]}.`);
+  } else if (target.sender) {
+    mails = groups.flatMap((g) => g.mails);
+    label = 'unread';
+  } else {
+    return say('Which group? Say, for example: delete promotions.');
+  }
+  mails = mails.filter((m) => !talk.handled.has(mailKey(m)));
+  if (mails.length === 0) return say("That's already done.");
+
+  const isFrom = (senders: SenderCount[]) => {
+    const addresses = new Set(senders.map((s) => s.address.toLowerCase()));
+    return (mail: MailSummary) => addresses.has(mail.fromAddress.toLowerCase());
+  };
+
+  if (target.sender !== null) {
+    const senders = countSenders(mails);
+    const match = matchSenders(target.sender, senders);
+    if (!match.sure || match.numbers.length > 0) {
+      return say("Sorry, I didn't catch which mails you mean.", 'Say delete all, or delete all except a sender.');
+    }
+    mails = mails.filter(isFrom(match.senders));
+  }
+
+  let kept: MailSummary[] = [];
+  if (command.except !== null) {
+    const senders = countSenders(mails);
+    const match = matchSenders(command.except, senders);
+    const { listed } = talk;
+    const byNumber = match.numbers.map((n) => {
+      if (listed && 'mails' in listed) return listed.mails.slice(n - 1, n);
+      return mails.filter(isFrom((listed?.senders ?? []).slice(n - 1, n)));
+    });
+    const keep = new Set([...mails.filter(isFrom(match.senders)), ...byNumber.flat()].map(mailKey));
+    kept = mails.filter((m) => keep.has(mailKey(m)));
+    if (!match.sure || kept.length === 0 || byNumber.some((found) => found.length === 0)) {
+      return askWhatToKeep(talk, senders);
+    }
+    mails = mails.filter((m) => !keep.has(mailKey(m)));
+    if (mails.length === 0) return say('That would keep all of them, so there is nothing to do.');
+  }
+
+  const what = mails.length === 1 ? describeMail(mails[0]) : `${mails.length} ${label} mails`;
+  const and = kept.length > 0 ? `, and keep ${spokenSenders(countSenders(kept))}` : '';
+  const verb = { trash: `Move ${what}${mails.length === 1 ? ',' : ''} to Trash`, archive: `Archive ${what}`, markRead: `Mark ${what} as read` }[action];
+  const lines = [
+    `${verb}${and}?`,
+    ...(mails.length > 1 ? [`That's ${spokenSenders(countSenders(mails), 4)}.`] : []),
+    YES_OR_NO,
+  ];
+  return { lines, talk: { ...talk, question: { action, mails, whole, lines }, misses: 0 } };
+}
+
+function answerQuestion(heard: string | null, talk: Talk): Reply {
+  const question = talk.question!;
+  const answer = heard === null ? null : parseYesNo(heard);
+  const without = { ...talk, question: null, misses: 0 };
+  switch (answer) {
+    case 'yes':
+      return { lines: [], talk: without, effect: { kind: 'act', question } };
+    case 'no':
+      return { lines: ['Okay, nothing changed.', ...(talk.queue ? [OPTIONS] : [])], talk: without };
+    case 'stop':
+      return { lines: ['Okay, nothing changed.'], talk: without, end: true };
+    case null:
+      if (talk.misses + 1 >= MAX_MISSES) {
+        return { lines: ["I didn't hear a clear yes, so nothing changed."], talk: without, end: true };
+      }
+      return { lines: ['Sorry, was that a yes or a no?', ...question.lines], talk: { ...talk, misses: talk.misses + 1 } };
+  }
+}
+
+/** Nothing usable was heard. */
+function missed(heard: string | null, talk: Talk): Reply {
+  const misses = talk.misses + 1;
+  if (misses >= MAX_MISSES || (heard === null && !talk.queue)) {
+    return { lines: talk.queue ? ["I'll stop here."] : [], talk: { ...talk, misses: 0 }, end: true };
+  }
+  const hint = talk.queue ? OPTIONS : "Try: what's new, or: sort my mail.";
+  return { lines: heard === null ? [hint] : ["Sorry, I didn't catch that.", hint], talk: { ...talk, misses } };
+}
+
+/** What to do about what was heard (null: silence). Changes nothing by itself. */
+export function respond(heard: string | null, before: Talk, inbox: Inbox, now = Date.now()): Reply {
+  if (before.question) return answerQuestion(heard, before);
+  const command: Command = heard === null ? { kind: 'unknown' } : parseCommand(heard);
+  if (command.kind === 'unknown') return missed(heard, before);
+
+  const talk = { ...before, misses: 0 };
+  const groups = groupsNow(talk, inbox);
+  const say = (...lines: string[]): Reply => ({ lines, talk });
+
+  switch (command.kind) {
+    case 'stop':
+      return { lines: [], talk, end: true };
+    case 'yes':
+      return say("There's nothing waiting for a yes.", ...(talk.queue ? [OPTIONS] : []));
+    case 'no':
+      return say(talk.queue ? OPTIONS : 'Okay.');
+    case 'help':
+      return say(
+        talk.queue
+          ? 'You can say: delete all, delete all except Amazon, delete all except number two, archive, mark as read, keep, read them, undo, or stop.'
+          : "You can say: what's new, sort my mail, read promotions, delete promotions, any deadlines, undo, or stop.",
+      );
+    case 'undo':
+      return { lines: [], talk, effect: { kind: 'undo' } };
+    case 'act':
+      return ask(command, talk, inbox);
+    case 'sort':
+      if (groups.length === 0) return say('You have no unread mails.');
+      return nextGroup({ ...talk, queue: groups.map((g) => g.category), group: null }, inbox, true);
+    case 'keep':
+      return talk.queue ? nextGroup(talk, inbox) : say('Okay, I left them.');
+    case 'overview': {
+      const total = groups.reduce((sum, g) => sum + g.mails.length, 0);
+      if (total === 0) return say('You have no unread mails.');
+      return say(
+        `You have ${countOf(total, 'unread mail')}.`,
+        `${groups.map((g) => `${g.mails.length} in ${g.label}`).join(', ')}.`,
+        ...(talk.queue ? [] : ['Say sort my mail to go through them.']),
+      );
+    }
+    case 'deadlines': {
+      const due = groups
+        .flatMap((g) => g.mails)
+        .map((mail) => ({ mail, at: upcomingDeadline(mail, inbox, now)?.at }))
+        .filter((d): d is { mail: MailSummary; at: number } => d.at !== undefined)
+        .sort((a, b) => a.at - b.at)
+        .map((d) => d.mail);
+      if (due.length === 0) return say("I didn't find any deadlines in your unread mails.");
+      const listed = due.slice(0, READ_AT_ONCE);
+      const left = due.length - listed.length;
+      return {
+        lines: [
+          `${countOf(due.length, 'mail')} with a deadline.`,
+          ...listed.map((mail, i) => mailLine(mail, i, inbox, now)),
+          ...(left > 0 ? [`And ${left} more.`] : []),
+        ],
+        // These come from several groups, so outside sorting "these" no longer means one group.
+        talk: { ...talk, group: talk.queue ? talk.group : null, mail: null, listed: { mails: listed }, reading: null },
+      };
+    }
+    case 'read': {
+      const category = command.category ?? talk.group ?? groups[0]?.category;
+      const group = groups.find((g) => g.category === category);
+      if (!group) {
+        return say(category ? `No unread mails in ${CATEGORY_LABEL[category]}.` : 'You have no unread mails.');
+      }
+      const reading = { label: group.label, mails: group.mails, offset: 0 };
+      return readOn({ ...focus(talk, group.category), reading }, inbox, now);
+    }
+    case 'readOne': {
+      if (!talk.listed || !('mails' in talk.listed)) return say('Say read them first, then give me the number.');
+      const mail = talk.listed.mails[command.number - 1];
+      if (!mail) return say(`I haven't read out a number ${NUMBERS[command.number - 1]}.`);
+      return { lines: mailDetails(mail, inbox, now), talk: { ...talk, mail } };
+    }
+    case 'next':
+      if (talk.reading) return readOn(talk, inbox, now);
+      return talk.queue ? nextGroup(talk, inbox) : say('Nothing more to read. Say read, and the name of a group.');
+  }
+}
+
+const DONE: Record<VoiceAction, string> = {
+  trash: 'moved to Trash',
+  archive: 'archived',
+  markRead: 'marked as read',
+};
+
+/**
+ * Say how an effect went and carry on. For 'act', `changed` is the question's mails;
+ * for 'undo', the mails put back. Null means nothing was changed.
+ */
+export function settle(effect: Effect, changed: MailSummary[] | null, talk: Talk, inbox: Inbox): Reply {
+  if (effect.kind === 'undo') {
+    if (!changed) return { lines: ["There's nothing to undo."], talk };
+    const handled = new Set(talk.handled);
+    for (const mail of changed) handled.delete(mailKey(mail));
+    const back = changed.length === 1 ? `${sentence(describeMail(changed[0]))} It's back.` : `${changed.length} mails are back.`;
+    return {
+      lines: [`Undone: ${back}`, ...(talk.queue && talk.group ? [`Now ${CATEGORY_LABEL[talk.group]}. ${WHAT_NOW}`] : [])],
+      talk: { ...talk, handled },
+    };
+  }
+
+  const { action, whole } = effect.question;
+  if (!changed) return { lines: ["I couldn't save that, so nothing changed."], talk, end: true };
+  const next: Talk = {
+    ...talk,
+    handled: new Set([...talk.handled, ...changed.map(mailKey)]),
+    mail: null,
+    toldAboutUndo: true,
+  };
+  const done = [
+    `Done, ${countOf(changed.length, 'mail')} ${DONE[action]}.`,
+    ...(talk.toldAboutUndo ? [] : ['Say undo if that was wrong.']),
+  ];
+  if (!talk.queue) return { lines: done, talk: next };
+
+  const left = groupsNow(next, inbox).find((g) => g.category === talk.group);
+  if (!whole && left) {
+    return { lines: [...done, `${left.mails.length} left in ${left.label}. ${WHAT_NOW}`], talk: next };
+  }
+  const reply = nextGroup(next, inbox);
+  return { ...reply, lines: [...done, ...reply.lines] };
+}

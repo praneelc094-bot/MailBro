@@ -48,7 +48,7 @@ function Separator() {
 
 export default function Inbox() {
   const inbox = useInbox();
-  const { perform, addRule, removeRule } = inbox;
+  const { perform, undoNewest, addRule, removeRule } = inbox;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // Primary starts open; the other groups start folded so the overview fits on screen.
   const [expanded, setExpanded] = useState<Set<MailCategory>>(() => new Set(['primary']));
@@ -66,6 +66,7 @@ export default function Inbox() {
   const deadlines = useDeadlines(ordered);
   const voice = useVoice(
     useMemo(() => ({ groups: inbox.groups, summaries, deadlines }), [inbox.groups, summaries, deadlines]),
+    useMemo(() => ({ perform, undoNewest }), [perform, undoNewest]),
   );
   const voiceBusy = voice.phase !== 'idle';
   useEffect(() => setPaused(voiceBusy), [setPaused, voiceBusy]);
@@ -251,6 +252,7 @@ export default function Inbox() {
         <VoiceBar
           phase={voice.phase}
           caption={voice.caption}
+          asking={voice.asking}
           raised={inbox.lastAction !== null}
           onPress={voice.tap}
         />

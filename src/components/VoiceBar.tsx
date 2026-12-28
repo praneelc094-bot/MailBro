@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { VoicePhase } from '../hooks/useVoice';
 
 const LABEL: Record<VoicePhase, string> = {
-  idle: 'Speak a command',
+  idle: 'Talk to Hey Mail',
   preparing: 'Cancel',
   listening: 'Done speaking',
   speaking: 'Stop talking',
@@ -13,28 +13,29 @@ const LABEL: Record<VoicePhase, string> = {
 type Props = {
   phase: VoicePhase;
   caption: string | null;
+  /** Waiting for a yes or no. */
+  asking: boolean;
   /** Leave room for the undo bar below. */
   raised: boolean;
   onPress: () => void;
 };
 
 /** The mic button, with what is being heard or said above it. */
-export function VoiceBar({ phase, caption, raised, onPress }: Props) {
+export function VoiceBar({ phase, caption, asking, raised, onPress }: Props) {
   const insets = useSafeAreaInsets();
-  const text = caption ?? (phase === 'listening' ? 'Listening… try “what’s new”' : null);
   return (
     <View style={[styles.box, { bottom: insets.bottom + (raised ? 84 : 16) }]} pointerEvents="box-none">
-      {text ? (
+      {caption ? (
         <View style={styles.bubble}>
-          <Text style={styles.text} numberOfLines={5}>
-            {text}
+          <Text style={styles.text} numberOfLines={6}>
+            {caption}
           </Text>
         </View>
       ) : null}
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={LABEL[phase]}
+        accessibilityLabel={asking && phase === 'listening' ? 'Cancel, change nothing' : LABEL[phase]}
         style={({ pressed }) => [
           styles.button,
           phase === 'listening' && styles.listening,

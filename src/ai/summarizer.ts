@@ -1,7 +1,22 @@
 import type { LlamaContext } from 'llama.rn';
 
 import { SerialQueue } from '../lib/concurrency';
-import { buildSummaryMessages, cleanSummary } from './prompt';
+import { buildSummaryMessages, cleanSummary, type ChatMessage } from './prompt';
+
+/** Tokens the model can hold: the prompt plus its answer. Small keeps memory use low. */
+const CONTEXT_TOKENS = 1024;
+const ANSWER_TOKENS = 48;
+
+/** How much of a mail to use, in characters; the next one is tried if it's too many tokens. */
+const TEXT_SIZES = [1200, 600, 300, 75];
+
+/** The model was unloaded before it finished (e.g. the app left the screen). Safe to try again. */
+export class SummaryInterrupted extends Error {
+  constructor() {
+    super('The summary was interrupted.');
+    this.name = 'SummaryInterrupted';
+  }
+}
 
 let context: LlamaContext | null = null;
 let contextPath: string | null = null;
@@ -22,14 +37,18 @@ async function loadContext(modelUri: string): Promise<LlamaContext> {
   const { initLlama } = await import('llama.rn');
   loading = initLlama({
     model: modelUri,
-    // Short prompts and one-line answers: a small context keeps memory use low.
-    n_ctx: 1024,
+    n_ctx: CONTEXT_TOKENS,
     // CPU only. GPU offload works on some Qualcomm phones but not all; keep it predictable.
     n_gpu_layers: 0,
     use_mmap: true,
     use_mlock: false,
   })
-    .then((ctx) => {
+    .then(async (ctx) => {
+      if (contextPath !== modelUri) {
+        // Released while it was still loading.
+        await ctx.release();
+        throw new SummaryInterrupted();
+      }
       context = ctx;
       return ctx;
     })
@@ -39,7 +58,29 @@ async function loadContext(modelUri: string): Promise<LlamaContext> {
   return loading;
 }
 
-/** One-line summary of a mail, written on the phone. Null if the model gave nothing usable. */
+/**
+ * The prompt for a mail, using as much of its text as fits. Characters say little
+ * about tokens (an emoji or a Hindi letter can take several), so count them: the
+ * model refuses a prompt that is too long. Null if even the shortest doesn't fit.
+ */
+async function fitPrompt(
+  ctx: LlamaContext,
+  mail: { fromName: string; subject: string },
+  text: string,
+): Promise<ChatMessage[] | null> {
+  for (const maxChars of TEXT_SIZES) {
+    const messages = buildSummaryMessages(mail, text, maxChars);
+    const { prompt } = await ctx.getFormattedChat(messages);
+    const { tokens } = await ctx.tokenize(prompt);
+    if (tokens.length + ANSWER_TOKENS < CONTEXT_TOKENS) return messages;
+  }
+  return null;
+}
+
+/**
+ * One-line summary of a mail, written on the phone. Null if the model gave nothing
+ * usable. Throws SummaryInterrupted if the model was unloaded meanwhile.
+ */
 export function summarize(
   modelUri: string,
   mail: { fromName: string; subject: string },
@@ -47,14 +88,23 @@ export function summarize(
 ): Promise<string | null> {
   return jobs.run(`summary-${jobCount++}`, async () => {
     const ctx = await loadContext(modelUri);
-    const result = await ctx.completion({
-      messages: buildSummaryMessages(mail, text),
-      n_predict: 48,
-      temperature: 0.2,
-      top_p: 0.9,
-      stop: ['<end_of_turn>', '<eos>', '\n\n'],
-    });
-    return cleanSummary(result.text);
+    try {
+      const messages = await fitPrompt(ctx, mail, text);
+      if (!messages) return null;
+      const result = await ctx.completion({
+        messages,
+        n_predict: ANSWER_TOKENS,
+        temperature: 0.2,
+        top_p: 0.9,
+        stop: ['<end_of_turn>', '<eos>', '\n\n'],
+      });
+      // Unloading makes the model stop early and return half a sentence.
+      if (result.interrupted || context !== ctx) throw new SummaryInterrupted();
+      return cleanSummary(result.text);
+    } catch (error) {
+      if (context !== ctx) throw new SummaryInterrupted();
+      throw error;
+    }
   });
 }
 

@@ -21,7 +21,8 @@
       "expo-web-browser",
       "expo-secure-store",
       "expo-sqlite",
-      "llama.rn"
+      "llama.rn",
+      "expo-status-bar"
     ],
     "scheme": "heymail",
     "extra": {

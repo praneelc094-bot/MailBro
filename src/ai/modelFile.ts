@@ -9,6 +9,14 @@ const GGUF_MAGIC = [0x47, 0x47, 0x55, 0x46];
 /** Leave this much space free after the copy, so the phone isn't left full. */
 const SPARE_BYTES = 200 * 1024 * 1024;
 
+/**
+ * Saved name for a picked file whose own name isn't known. Android's Downloads
+ * picker gives files an id such as "msf:23613" in place of their name.
+ */
+const FALLBACK_NAME = 'summary-model.gguf';
+
+const NOT_A_MODEL = "That file isn't a GGUF model. Pick gemma-3-1b-it-Q4_K_M.gguf.";
+
 // Loaded on first use: importing expo-file-system throws in builds without its
 // native module (see ./native).
 type FileSystem = typeof import('expo-file-system');
@@ -32,7 +40,8 @@ export async function findModel(): Promise<ModelInfo | null> {
   return file ? { name: file.name, sizeBytes: file.size, uri: file.uri } : null;
 }
 
-async function looksLikeGguf(fs: FileSystem, file: File): Promise<boolean> {
+/** Whether the file's contents are a GGUF model, or null if it can't be read in place. */
+async function isGguf(fs: FileSystem, file: File): Promise<boolean | null> {
   try {
     const handle = file.open(fs.FileMode.ReadOnly);
     try {
@@ -42,8 +51,7 @@ async function looksLikeGguf(fs: FileSystem, file: File): Promise<boolean> {
       handle.close();
     }
   } catch {
-    // Some pickers' files can't be opened for reading; let loading the model decide.
-    return true;
+    return null;
   }
 }
 
@@ -57,9 +65,8 @@ export async function importModel(): Promise<ModelInfo | null> {
   if (picked.canceled) return null;
   const source = picked.result;
 
-  if (!source.name.toLowerCase().endsWith('.gguf') || !(await looksLikeGguf(fs, source))) {
-    throw new Error(`"${source.name}" isn't a GGUF model file. Pick gemma-3-1b-it-Q4_K_M.gguf.`);
-  }
+  // Go by the contents, not the name: the name may only be an id (see FALLBACK_NAME).
+  if ((await isGguf(fs, source)) === false) throw new Error(NOT_A_MODEL);
   if (fs.Paths.availableDiskSpace < source.size + SPARE_BYTES) {
     const neededMb = Math.ceil((source.size + SPARE_BYTES) / (1024 * 1024));
     throw new Error(`Not enough free space: the model needs about ${neededMb} MB.`);
@@ -67,9 +74,18 @@ export async function importModel(): Promise<ModelInfo | null> {
 
   const dir = modelsDir(fs);
   if (!dir.exists) dir.create();
-  const destination = new fs.File(dir, source.name);
+  const name = source.name.toLowerCase().endsWith('.gguf') ? source.name : FALLBACK_NAME;
+  const destination = new fs.File(dir, name);
   if (destination.exists) destination.delete();
-  await source.copy(destination);
+  try {
+    await source.copy(destination);
+    // The copy can always be read, even if the picked file couldn't be.
+    if (!(await isGguf(fs, destination))) throw new Error(NOT_A_MODEL);
+  } catch (error) {
+    // Don't leave a partial or wrong file behind to be mistaken for the model.
+    if (destination.exists) destination.delete();
+    throw error;
+  }
 
   // Keep only the newly imported model.
   for (const old of ggufFiles(fs, dir)) {

@@ -16,6 +16,23 @@ const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
   nbsp: ' ',
+  zwnj: '\u200C',
+  zwj: '\u200D',
+  shy: '\u00AD',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  bull: '•',
+  middot: '·',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  euro: '€',
+  pound: '£',
 };
 
 /** Decode the HTML entities Gmail puts in message snippets (&#39;, &amp;, ...). */
@@ -69,13 +86,26 @@ export function htmlToText(html: string): string {
   );
 }
 
+/** The first `max` characters, without splitting an emoji in half. */
+export function cutText(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+/** Characters that show nothing. Marketing mails pad their preview text with hundreds of them. */
+const INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
+/** Joiners matter inside words (Hindi) and emoji, so only drop ones standing alone. */
+const LONE_JOINERS = /(^|\s)[\u200C\u200D]+(?=\s|$)/g;
+
 /**
- * Shrink mail text for the on-device model: drop links and quoted replies,
- * collapse whitespace, and cut to `maxChars` (shorter prompts run faster).
+ * Shrink mail text for the on-device model: drop links, invisible padding and quoted
+ * replies, collapse whitespace, and cut to `maxChars` (shorter prompts run faster).
  */
 export function compactForPrompt(text: string, maxChars = 1200): string {
   const compact = text
     .replace(/https?:\/\/\S+/g, '')
+    .replace(INVISIBLE, '')
+    .replace(LONE_JOINERS, '$1')
     .split('\n')
     .filter((line) => !line.trimStart().startsWith('>')) // quoted earlier messages
     .join('\n')
@@ -84,7 +114,7 @@ export function compactForPrompt(text: string, maxChars = 1200): string {
     .replace(/\n{2,}/g, '\n')
     .trim();
   if (compact.length <= maxChars) return compact;
-  const cut = compact.slice(0, maxChars);
+  const cut = cutText(compact, maxChars);
   const lastSpace = cut.lastIndexOf(' ');
   return `${cut.slice(0, lastSpace > maxChars * 0.8 ? lastSpace : maxChars)}…`;
 }

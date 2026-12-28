@@ -1,4 +1,4 @@
-import { compactForPrompt } from '../lib/text';
+import { compactForPrompt, cutText } from '../lib/text';
 
 export type ChatMessage = { role: 'system' | 'user'; content: string };
 
@@ -9,13 +9,17 @@ const INSTRUCTIONS = [
   'Reply with the summary only: one line, at most 15 words, no quotes, no label.',
 ].join(' ');
 
-/** The chat messages that ask the model for a one-line summary of one mail. */
-export function buildSummaryMessages(mail: { fromName: string; subject: string }, text: string): ChatMessage[] {
+/** The chat messages that ask the model for a one-line summary of one mail, using up to `maxChars` of its text. */
+export function buildSummaryMessages(
+  mail: { fromName: string; subject: string },
+  text: string,
+  maxChars: number,
+): ChatMessage[] {
   return [
     { role: 'system', content: INSTRUCTIONS },
     {
       role: 'user',
-      content: `From: ${mail.fromName}\nSubject: ${mail.subject}\n\n${compactForPrompt(text)}`,
+      content: `From: ${cutText(mail.fromName, 60)}\nSubject: ${cutText(mail.subject, 120)}\n\n${compactForPrompt(text, maxChars)}`,
     },
   ];
 }

@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 
 import { findModel, importModel, removeModel, type ModelInfo } from '../ai/modelFile';
 import { summariesSupported } from '../ai/native';
-import { releaseModel, summarize } from '../ai/summarizer';
+import { releaseModel, summarize, SummaryInterrupted } from '../ai/summarizer';
 import { loadSummaries, saveSummary } from '../ai/summaryStore';
 import { createGmailProvider } from '../mail/gmail';
 import { createOutlookProvider } from '../mail/outlook';
@@ -95,6 +95,9 @@ export function useSummaries(mails: MailSummary[]) {
         try {
           summary = await summarize(current.uri, next, text);
         } catch (e) {
+          // The app left the screen or the model was removed; the checks above decide
+          // whether to carry on, and this mail is done again later.
+          if (e instanceof SummaryInterrupted) continue;
           // The model itself failed (bad file, not enough memory): stop rather than
           // fail on every mail. "Try again" clears this.
           setError(`Summaries stopped: ${message(e)}`);
@@ -138,6 +141,7 @@ export function useSummaries(mails: MailSummary[]) {
   }, []);
 
   const deleteModel = useCallback(async () => {
+    modelRef.current = null; // stop the loop now, not after the next render
     setModel(null);
     await releaseModel();
     try {

@@ -11,23 +11,29 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { interpretRequest } from '../ai/summarizer';
 import { AccountRow } from '../components/AccountRow';
 import { AiCard } from '../components/AiCard';
 import { GroupHeader } from '../components/GroupHeader';
 import { MailRow } from '../components/MailRow';
 import { RulesSheet } from '../components/RulesSheet';
 import { SenderRuleSheet } from '../components/SenderRuleSheet';
+import { SpeechCard } from '../components/SpeechCard';
 import { SyncStatus } from '../components/SyncStatus';
 import { UndoBar } from '../components/UndoBar';
 import { VoiceBar } from '../components/VoiceBar';
+import { WakeCard } from '../components/WakeCard';
 import { useDeadlines } from '../hooks/useDeadlines';
 import { useInbox } from '../hooks/useInbox';
+import { useSpeechEngine } from '../hooks/useSpeechEngine';
 import { useSummaries } from '../hooks/useSummaries';
 import { useVoice } from '../hooks/useVoice';
+import { useWakeWord } from '../hooks/useWakeWord';
 import type { Deadline } from '../mail/deadline';
 import { describeSenders, type MailGroup } from '../mail/grouping';
 import { mailKey, type ActionKind, type MailCategory, type MailSummary, type ProviderId } from '../mail/types';
 import { voiceSupported } from '../voice/native';
+import { wakeSupported } from '../voice/wake';
 
 const PROVIDERS: ProviderId[] = ['gmail', 'outlook'];
 
@@ -48,7 +54,7 @@ function Separator() {
 
 export default function Inbox() {
   const inbox = useInbox();
-  const { perform, undoNewest, addRule, removeRule } = inbox;
+  const { perform, undoNewest, refresh, addRule, removeRule } = inbox;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // Primary starts open; the other groups start folded so the overview fits on screen.
   const [expanded, setExpanded] = useState<Set<MailCategory>>(() => new Set(['primary']));
@@ -64,9 +70,25 @@ export default function Inbox() {
   const ai = useSummaries(ordered);
   const { summaries, setPaused } = ai;
   const deadlines = useDeadlines(ordered);
+  const modelUri = ai.model?.uri;
+  const wake = useWakeWord();
+  const speech = useSpeechEngine();
+  const { toggle: toggleWake } = wake;
   const voice = useVoice(
     useMemo(() => ({ groups: inbox.groups, summaries, deadlines }), [inbox.groups, summaries, deadlines]),
-    useMemo(() => ({ perform, undoNewest }), [perform, undoNewest]),
+    useMemo(
+      () => ({
+        perform,
+        undoNewest,
+        refresh,
+        addRule,
+        turnWakeOff: () => toggleWake(false),
+        interpret: modelUri
+          ? (said: string, perhaps: string, senders: string[]) => interpretRequest(modelUri, said, perhaps, senders)
+          : null,
+      }),
+      [perform, undoNewest, refresh, addRule, toggleWake, modelUri],
+    ),
   );
   const voiceBusy = voice.phase !== 'idle';
   useEffect(() => setPaused(voiceBusy), [setPaused, voiceBusy]);
@@ -204,6 +226,18 @@ export default function Inbox() {
           onImport={() => void ai.importModelFile()}
           onRemove={() => void ai.deleteModel()}
           onRetry={ai.retry}
+        />
+      ) : null}
+      {speech.status && anyConnected ? (
+        <SpeechCard status={speech.status} progress={speech.progress} message={speech.message} onDownload={speech.download} />
+      ) : null}
+      {wakeSupported && voiceSupported && anyConnected ? (
+        <WakeCard
+          on={wake.on}
+          error={wake.error}
+          popupAllowed={wake.popupAllowed}
+          onToggle={wake.toggle}
+          onAllowPopup={wake.allowPopup}
         />
       ) : null}
       {anyConnected ? (

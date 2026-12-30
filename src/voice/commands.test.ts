@@ -1,4 +1,5 @@
 import { commandPhrases, parseCommand, parseYesNo, YES_NO_PHRASES } from './commands';
+import { isKnown } from './names';
 
 const act = (action: string, target: object = {}, except: string | null = null) => ({
   kind: 'act',
@@ -19,6 +20,19 @@ test.each([
   ['read them', { kind: 'read', category: null }],
   ['read the second one', { kind: 'readOne', number: 2 }],
   ['read number twelve', { kind: 'readOne', number: 12 }],
+  ["what's in the mail from amazon", { kind: 'readFrom', sender: 'amazon' }],
+  ["what's in amazon mail", { kind: 'readFrom', sender: 'amazon mail' }],
+  ['what does yes bank say', { kind: 'readFrom', sender: 'yes bank say' }],
+  ['read amazon', { kind: 'readFrom', sender: 'amazon' }],
+  ['amazon mail', { kind: 'readFrom', sender: 'amazon mail' }],
+  ['any new mail from amazon', { kind: 'readFrom', sender: 'amazon' }],
+  ['read updates from amazon', { kind: 'readFrom', sender: 'amazon' }],
+  ["what's in the mail from [unk]", { kind: 'readFrom', sender: '[unk]' }],
+  ["what's in the mail from", { kind: 'readFrom', sender: '[unk]' }],
+  ["what's in promotions", { kind: 'read', category: 'promotions' }],
+  ['[unk] read them please', { kind: 'read', category: null }],
+  ['read my mail', { kind: 'read', category: null }],
+  ['[unk] mail', { kind: 'overview' }],
   ['read more', { kind: 'next' }],
   ['Next', { kind: 'next' }],
   ['any deadlines', { kind: 'deadlines' }],
@@ -59,6 +73,11 @@ test('every phrase the recogniser listens for means something', () => {
   expect(useless).toEqual([]);
 });
 
+test('the speech model knows every word in them', () => {
+  const words = [...commandPhrases([]), ...YES_NO_PHRASES].flatMap((p) => p.split(' ')).filter((w) => w !== '[unk]');
+  expect(words.filter((w) => !isKnown(w))).toEqual([]);
+});
+
 test('only a plain yes is a yes', () => {
   expect(parseYesNo('yes')).toBe('yes');
   expect(parseYesNo('yes yes')).toBe('yes');
@@ -66,4 +85,10 @@ test('only a plain yes is a yes', () => {
   for (const no of ['no', 'yes no', "no don't", 'cancel', 'yes cancel']) expect(parseYesNo(no)).toBe('no');
   expect(parseYesNo('yes stop')).toBe('stop');
   expect(YES_NO_PHRASES.filter((p) => parseYesNo(p) === 'yes')).toEqual(['yes']);
+});
+
+test('yes only counts on its own or with a please', () => {
+  for (const said of ['yes', 'Yes, please.', 'yes do it']) expect(parseYesNo(said)).toBe('yes');
+  for (const said of ['do it', 'please', 'yes amazon', 'yesterday', 'okay']) expect(parseYesNo(said)).toBeNull();
+  for (const said of ['yes, no', 'nope', 'do not do it', "yes but don't"]) expect(parseYesNo(said)).toBe('no');
 });

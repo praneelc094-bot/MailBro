@@ -1,5 +1,6 @@
 import type { SenderCount } from '../mail/grouping';
 import { takeNumbers } from './commands';
+import { waysToHear } from './names';
 
 /** Parts of sender names people don't say, or that would match far too much. */
 const SKIPPED = new Set(
@@ -13,13 +14,41 @@ export function spokenWords(name: string): string[] {
   return (name.toLowerCase().match(/[a-z']+/g) ?? []).filter((w) => w.length > 1 && !SKIPPED.has(w));
 }
 
-/** What to listen for: each sender's full name and first word. */
+/** For each word of `spokenWords`: how it's written, and what to listen for. */
+function hearable(name: string): { word: string; ways: string[] }[] {
+  const written = new Map((name.match(/[a-z']+/gi) ?? []).map((w) => [w.toLowerCase(), w]));
+  return spokenWords(name).map((word) => ({ word, ways: waysToHear(word, written.get(word)) }));
+}
+
+/** What to listen for: each sender's full name and first word, or what sounds like them. */
 export function senderPhrases(senders: SenderCount[], max = 40): string[] {
   const phrases = senders.slice(0, max).flatMap((s) => {
-    const words = spokenWords(s.name);
-    return words.length > 0 ? [words.join(' '), words[0]] : [];
+    const words = hearable(s.name).filter(({ ways }) => ways.length > 0);
+    return words.length > 0 ? [words.map(({ ways }) => ways[0]).join(' '), ...words[0].ways] : [];
   });
   return [...new Set(phrases)];
+}
+
+/** Shorter names could be found by chance across other words. */
+const MIN_JOINED = 5;
+
+/** Turn what sounds like a sender's name back into the name: "flip cart" is "flipkart". */
+export function restoreNames(heard: string, senders: SenderCount[]): string {
+  const words = senders.flatMap((s) => hearable(s.name));
+  const real = new Set(words.map(({ word }) => word));
+  const swaps = words
+    .flatMap(({ word, ways }) => ways.filter((way) => !real.has(way)).map((way) => ({ way, word })))
+    .sort((a, b) => b.way.length - a.way.length);
+  let text = ` ${heard} `;
+  for (const { way, word } of swaps) text = text.replaceAll(` ${way} `, ` ${word} `);
+  // Names also get written apart, together or with 's: "make my trip's" is "makemytrip".
+  const names = new Set(senders.flatMap((s) => [spokenWords(s.name).join(' '), ...spokenWords(s.name)]));
+  for (const name of [...names].sort((a, b) => b.length - a.length)) {
+    const letters = [...name.replace(/ /g, '')];
+    if (letters.length < MIN_JOINED) continue;
+    text = text.replace(new RegExp(` ${letters.join(' ?')}(?:'s)?(?= )`, 'g'), ` ${name}`);
+  }
+  return text.trim();
 }
 
 /** Said around names without meaning anything by themselves. */

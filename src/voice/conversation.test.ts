@@ -1,5 +1,6 @@
 import { groupMails } from '../mail/grouping';
 import { mailKey, type MailCategory, type MailSummary } from '../mail/types';
+import type { Filter } from './commands';
 import { NEW_TALK, phrasesFor, respond, resume, settle, type Inbox, type Talk } from './conversation';
 
 const NOW = new Date(2026, 11, 28, 10, 0).getTime();
@@ -112,7 +113,7 @@ test('an unclear answer is asked once more, then dropped', () => {
 
 test('a question only listens for an answer', () => {
   const phone = new Phone(mails('promotions', 'Yes Bank', 'Swiggy'));
-  expect(phrasesFor(phone.talk, phone.inbox)).toContain('except swiggy');
+  expect(phrasesFor(phone.talk, phone.inbox)).toContain('except swig e');
   phone.say('delete promotions');
   expect(phrasesFor(phone.talk, phone.inbox)).toEqual(['yes', 'no', "no don't", 'cancel', 'stop', '[unk]']);
 });
@@ -230,4 +231,70 @@ test('overview, summaries and deadlines', () => {
   expect(phone.say('delete these')).toMatch(/^Which group/);
   expect(phone.say('delete the first one')).toMatch(/^Move the mail from Exam/);
   expect(new Phone([]).say('sort my mail')).toBe('You have no unread mails.');
+});
+
+test('says what is in a mail when asked by sender, also for names it hears as other words', () => {
+  const phone = new Phone([...mails('primary', 'College', 'Flipkart'), ...mails('promotions', 'Amazon', 'Amazon')]);
+  const [, flipkart, first, second] = phone.all;
+  const details = `From Flipkart. ${flipkart.subject}. ${flipkart.snippet}.`;
+  for (const heard of ["what's in the mail from flip cart", 'what does flip cart say', 'read flip cart', 'flip cart']) {
+    expect(phone.say(heard)).toBe(details);
+  }
+  expect(phone.say('delete it')).toMatch(/^Move the mail from Flipkart/);
+  phone.say('no');
+  expect(phone.say('any mail from amazon')).toBe(
+    `Amazon, 2 mails. One. From Amazon. ${first.subject}. Two. From Amazon. ${second.subject}. That's all of Amazon.`,
+  );
+  expect(phone.say('read number two')).toBe(`From Amazon. ${second.subject}. ${second.snippet}.`);
+});
+
+test('a name it did not catch can be given as a number', () => {
+  const phone = new Phone(mails('promotions', 'Amazon', 'Swiggy'));
+  expect(phone.say("what's in the mail from [unk]")).toBe(
+    "Sorry, I didn't catch whose mail you mean. The senders are: one, Amazon; two, Swiggy. Say, for example: read number one.",
+  );
+  expect(phone.say('read number two')).toMatch(/^From Swiggy\./);
+});
+
+test('asking about one sender never changes what "these" means without saying so', () => {
+  const phone = new Phone([...mails('updates', 'Bank'), ...mails('promotions', 'Amazon', 'Amazon')]);
+  phone.say('read promotions');
+  phone.say('any mail from amazon');
+  expect(phone.say('delete these')).toMatch(/^Which group/);
+  phone.say('sort my mail');
+  expect(phone.say('any mail from amazon')).toMatch(/That's all of Amazon\. Back to Updates\. What should I do with them\?$/);
+  expect(phone.say('delete these')).toMatch(/^Move the mail from Bank/);
+});
+
+test('commands worked out by the model: topics and dates narrow a change down', () => {
+  const [exam, fee, sale] = mails('primary', 'College', 'College', 'Amazon');
+  exam.subject = 'Exam timetable';
+  fee.subject = 'Exam fee';
+  const phone = new Phone([exam, fee, sale]);
+  const about = (...words: string[]) => ({ about: words, period: null });
+  const ask = (command: Parameters<typeof respond>[0]) => {
+    const reply = respond(command, phone.talk, phone.inbox, NOW);
+    phone.talk = reply.talk;
+    return reply.lines.join(' ');
+  };
+  const trash = (filter: Filter) =>
+    ask({ kind: 'act', action: 'trash', target: { category: null, number: null, sender: null, plural: true, filter }, except: null });
+
+  expect(ask({ kind: 'find', category: null, sender: null, filter: about('fee') })).toMatch(/^From College\. Exam fee\./);
+  expect(ask({ kind: 'find', category: null, sender: null, filter: about('cricket') })).toBe("I didn't find any unread mails about cricket.");
+  expect(trash(about('exams'))).toBe("Move 2 unread mails about exams to Trash? That's 2 from College. Yes or no?");
+  phone.say('no');
+  // For a change, every word has to fit.
+  expect(trash(about('exam', 'cricket'))).toBe("I didn't find any mails about exam cricket.");
+  phone.talk = NEW_TALK;
+  const old = { about: [], period: { after: null, before: fee.receivedAt, label: 'older than 7 days' } };
+  expect(trash(old)).toMatch(/^Move the mail from Amazon/);
+  expect(phone.done).toEqual([]);
+});
+
+test('a question is only answered by plain words, never by the model', () => {
+  const phone = new Phone(mails('promotions', 'Amazon', 'Swiggy'));
+  phone.say('delete promotions');
+  const reply = respond({ kind: 'yes' }, phone.talk, phone.inbox, NOW);
+  expect(reply.effect).toBeUndefined();
 });

@@ -1,6 +1,7 @@
 import type { LlamaContext } from 'llama.rn';
 
 import { SerialQueue } from '../lib/concurrency';
+import { buildCommandMessages, commandSchema, parseRequest, type Request } from './commandPrompt';
 import { buildSummaryMessages, cleanSummary, type ChatMessage } from './prompt';
 
 /** Tokens the model can hold: the prompt plus its answer. Small keeps memory use low. */
@@ -105,6 +106,41 @@ export function summarize(
       if (context !== ctx) throw new SummaryInterrupted();
       throw error;
     }
+  });
+}
+
+/** How many senders to tell the model about; fewer are tried if that's too many tokens. */
+const SENDER_COUNTS = [30, 12, 4];
+const COMMAND_TOKENS = 90;
+
+/**
+ * What the user wants, in the model's opinion. Null if it can't tell. `senders` are
+ * the names it can choose from, the most likely ones first.
+ */
+export function interpretRequest(
+  modelUri: string,
+  said: string,
+  perhaps: string,
+  senders: string[],
+): Promise<Request | null> {
+  return jobs.run(`command-${jobCount++}`, async () => {
+    const ctx = await loadContext(modelUri);
+    for (const count of SENDER_COUNTS) {
+      const names = senders.slice(0, count);
+      const messages = buildCommandMessages(said, perhaps, names);
+      const { prompt } = await ctx.getFormattedChat(messages);
+      const { tokens } = await ctx.tokenize(prompt);
+      if (tokens.length + COMMAND_TOKENS >= CONTEXT_TOKENS) continue;
+      const result = await ctx.completion({
+        messages,
+        n_predict: COMMAND_TOKENS,
+        temperature: 0,
+        response_format: { type: 'json_schema', json_schema: { strict: true, schema: commandSchema(names) } },
+        stop: ['<end_of_turn>', '<eos>'],
+      });
+      return result.interrupted || context !== ctx ? null : parseRequest(result.text, names);
+    }
+    return null;
   });
 }
 

@@ -1,0 +1,9 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": [
+      "com.praneelstg.heymail.wakeword.WakeWordModule",
+      "com.praneelstg.heymail.wakeword.SpeechModule"
+    ]
+  }
+}

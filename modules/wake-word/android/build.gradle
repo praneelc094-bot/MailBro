@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.praneelstg.heymail'
+version = '1.0.0'
+
+android {
+  namespace "com.praneelstg.heymail.wakeword"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
+}

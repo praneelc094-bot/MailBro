@@ -1,0 +1,35 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <!-- "Display over other apps": what lets the popup open while the app is in the background. -->
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+  <!-- To find the phone's own speech engine. -->
+  <queries>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+  </queries>
+
+  <application>
+    <!-- Closing the app from the recent apps list also ends the listening: see onTaskRemoved. -->
+    <service
+      android:name=".WakeWordService"
+      android:exported="false"
+      android:foregroundServiceType="microphone"
+      android:stopWithTask="false" />
+
+    <!-- Its own task, so it doesn't bring the app along and never shows up in the recent apps. -->
+    <activity
+      android:name=".WakePopupActivity"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection"
+      android:excludeFromRecents="true"
+      android:exported="false"
+      android:launchMode="singleInstance"
+      android:taskAffinity=""
+      android:theme="@style/HeyMailWakePopup" />
+  </application>
+</manifest>

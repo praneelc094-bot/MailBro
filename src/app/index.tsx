@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { interpretRequest } from '../ai/summarizer';
+import { severalGoogleAccounts } from '../auth/google';
 import { AccountRow } from '../components/AccountRow';
 import { AiCard } from '../components/AiCard';
 import { GroupHeader } from '../components/GroupHeader';
@@ -29,6 +30,7 @@ import { useSpeechEngine } from '../hooks/useSpeechEngine';
 import { useSummaries } from '../hooks/useSummaries';
 import { useVoice } from '../hooks/useVoice';
 import { useWakeWord } from '../hooks/useWakeWord';
+import { accountKey, accountsOf, shortName } from '../mail/accounts';
 import type { Deadline } from '../mail/deadline';
 import { describeSenders, type MailGroup } from '../mail/grouping';
 import { mailKey, type ActionKind, type MailCategory, type MailSummary, type ProviderId } from '../mail/types';
@@ -54,14 +56,14 @@ function Separator() {
 
 export default function Inbox() {
   const inbox = useInbox();
-  const { perform, undoNewest, refresh, addRule, removeRule } = inbox;
+  const { accounts, perform, undoNewest, refresh, addRule, removeRule } = inbox;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // Primary starts open; the other groups start folded so the overview fits on screen.
   const [expanded, setExpanded] = useState<Set<MailCategory>>(() => new Set(['primary']));
   const [ruleFor, setRuleFor] = useState<MailSummary | null>(null);
   const [showRules, setShowRules] = useState(false);
 
-  const anyConnected = inbox.accounts.gmail !== null || inbox.accounts.outlook !== null;
+  const anyConnected = inbox.accounts.length > 0;
   // Only claim the inbox is empty when every connected account actually loaded.
   const loadedCleanly = Object.keys(inbox.errors).length === 0;
 
@@ -75,7 +77,7 @@ export default function Inbox() {
   const speech = useSpeechEngine();
   const { toggle: toggleWake } = wake;
   const voice = useVoice(
-    useMemo(() => ({ groups: inbox.groups, summaries, deadlines }), [inbox.groups, summaries, deadlines]),
+    useMemo(() => ({ groups: inbox.groups, accounts, summaries, deadlines }), [inbox.groups, accounts, summaries, deadlines]),
     useMemo(
       () => ({
         perform,
@@ -131,9 +133,10 @@ export default function Inbox() {
       const verb = BATCH_VERB[kind] ?? kind;
       const mails = group.mails; // act on exactly what was shown in the question
       const n = mails.length;
+      const places = accountsOf(mails).length;
       Alert.alert(
         `${verb}: ${n} ${group.label} ${n === 1 ? 'mail' : 'mails'}?`,
-        `From ${describeSenders(group.senders, 5)}.\n\nYou can undo this right after.`,
+        `From ${describeSenders(group.senders, 5)}.${places > 1 ? ` In ${places} accounts.` : ''}\n\nYou can undo this right after.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -154,6 +157,7 @@ export default function Inbox() {
     ({ item }: { item: MailSummary }) => (
       <MailRow
         mail={item}
+        account={accounts.length > 1 ? shortName(item.account, accounts) : undefined}
         summary={summaries.get(mailKey(item))}
         deadline={upcoming(deadlines.get(mailKey(item)))}
         selected={selectedKey === mailKey(item)}
@@ -162,7 +166,7 @@ export default function Inbox() {
         onSenderRule={setRuleFor}
       />
     ),
-    [selectedKey, summaries, deadlines, toggleMail, act],
+    [accounts, selectedKey, summaries, deadlines, toggleMail, act],
   );
 
   const renderSectionHeader = useCallback(
@@ -197,22 +201,53 @@ export default function Inbox() {
         onDismissFailures={inbox.dismissFailures}
       />
       <View style={styles.accounts}>
-        {PROVIDERS.map((provider) => (
+        {inbox.accounts.map((account) => {
+          const key = accountKey(account);
+          const error = inbox.errors[key];
+          return (
+            <AccountRow
+              key={key}
+              provider={account.provider}
+              email={account.account}
+              busy={inbox.busy === key}
+              error={error?.message}
+              onConnect={() => undefined}
+              onDisconnect={() => inbox.disconnect(account)}
+              onSignInAgain={error?.signIn ? () => inbox.connect(account.provider, account.account) : undefined}
+            />
+          );
+        })}
+        {PROVIDERS.filter((provider) => !inbox.accounts.some((a) => a.provider === provider)).map((provider) => (
           <AccountRow
             key={provider}
             provider={provider}
-            email={inbox.accounts[provider]}
+            email={null}
             busy={inbox.busy === provider}
-            error={inbox.errors[provider]}
+            error={inbox.errors[provider]?.message}
             unavailableReason={
               provider === 'outlook' && !inbox.outlookConfigured
                 ? 'Not set up: add EXPO_PUBLIC_MS_CLIENT_ID to .env.local'
                 : undefined
             }
             onConnect={() => inbox.connect(provider)}
-            onDisconnect={() => inbox.disconnect(provider)}
+            onDisconnect={() => undefined}
           />
         ))}
+        {severalGoogleAccounts && inbox.accounts.some((a) => a.provider === 'gmail') ? (
+          <View>
+            <Pressable
+              onPress={() => inbox.connect('gmail')}
+              disabled={inbox.busy !== null}
+              accessibilityRole="button"
+              style={styles.rulesLink}
+            >
+              <Text style={styles.rulesLinkText}>
+                {inbox.busy === 'gmail' ? 'Adding a Google account…' : '+ Add another Google account'}
+              </Text>
+            </Pressable>
+            {inbox.errors.gmail ? <Text style={styles.addError}>{inbox.errors.gmail.message}</Text> : null}
+          </View>
+        ) : null}
       </View>
       {anyConnected && !ai.checking ? (
         <AiCard
@@ -346,6 +381,10 @@ const styles = StyleSheet.create({
   rulesLink: {
     alignSelf: 'flex-start',
     paddingVertical: 8,
+  },
+  addError: {
+    fontSize: 13,
+    color: '#B3261E',
   },
   rulesLinkText: {
     fontSize: 14,

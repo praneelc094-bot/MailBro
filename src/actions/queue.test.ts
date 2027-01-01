@@ -192,3 +192,14 @@ describe('reopening the app offline, with the list saved before the action', () 
     expect(ids(after.overlay(savedList, now))).toEqual(['a', 'b']);
   });
 });
+
+test('the same id in two accounts is two different mails', async () => {
+  const queue = openApp();
+  const mine = mail('a');
+  const other = { ...mail('a'), account: 'other@gmail' };
+  await queue.perform('trash', [mine]);
+  await queue.sync();
+  expect(queue.overlay([mine, other], now)).toEqual([other]);
+  const both = await queue.perform('archive', [mine, other]);
+  expect(both.map((r) => r.account)).toEqual(['me@gmail', 'other@gmail']);
+});

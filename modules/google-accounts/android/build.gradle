@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.praneelstg.heymail'
+version = '1.0.0'
+
+android {
+  namespace "com.praneelstg.heymail.googleaccounts"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // The same version as @react-native-google-signin/google-signin.
+  implementation 'com.google.android.gms:play-services-auth:21.4.0'
+}

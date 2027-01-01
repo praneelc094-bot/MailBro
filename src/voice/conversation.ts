@@ -1,5 +1,7 @@
+import { accountKey, accountsOf, isSameAccount, shortName, type Account } from '../mail/accounts';
 import { CATEGORY_LABEL, countSenders, type MailGroup, type SenderCount } from '../mail/grouping';
 import { mailKey, type MailCategory, type MailSummary } from '../mail/types';
+import { accountPhrases, isLooking, takeAccount, type Where } from './account';
 import {
   commandPhrases,
   parseCommand,
@@ -28,7 +30,14 @@ export const READ_AT_ONCE = 5;
 /** Give up after this many answers in a row that were missing or not understood. */
 const MAX_MISSES = 2;
 
-export type Inbox = MailNotes & { groups: MailGroup[] };
+export type Inbox = MailNotes & {
+  groups: MailGroup[];
+  /** All connected accounts, as listed on the screen. */
+  accounts?: Account[];
+};
+
+/** A command that was already worked out, and the account it is about. */
+export type Meant = Command & { where?: Where };
 
 /** An action that has been read back and is waiting for a spoken "yes". */
 type Question = {
@@ -46,6 +55,8 @@ export type Talk = {
   queue: MailCategory[] | null;
   /** What "these" means. */
   group: MailCategory | null;
+  /** Only this account's mail is being talked about; null for all accounts. */
+  account: Account | null;
   /** What "it" means: the one mail being talked about. */
   mail: MailSummary | null;
   /** What was last read out one by one, for "the second one". */
@@ -62,6 +73,7 @@ export type Talk = {
 export const NEW_TALK: Talk = {
   queue: null,
   group: null,
+  account: null,
   mail: null,
   listed: null,
   reading: null,
@@ -100,31 +112,44 @@ export function resume(talk: Talk): Talk {
   return { ...talk, queue: null, question: null, handled: new Set(), misses: 0 };
 }
 
-/** The groups as they are now, without mails handled a moment ago. */
+/** The groups as they are now, without mails handled a moment ago or in accounts that aren't meant. */
 function groupsNow(talk: Talk, inbox: Inbox): MailGroup[] {
   return inbox.groups.flatMap((group) => {
-    const mails = group.mails.filter((m) => !talk.handled.has(mailKey(m)));
+    const mails = group.mails.filter(
+      (m) => !talk.handled.has(mailKey(m)) && (!talk.account || isSameAccount(m, talk.account)),
+    );
     return mails.length > 0 ? [{ ...group, mails, senders: countSenders(mails) }] : [];
   });
+}
+
+function accountsIn(inbox: Inbox): Account[] {
+  return inbox.accounts ?? accountsOf(inbox.groups.flatMap((g) => g.mails));
+}
+
+/** " in your college account", if there are several to tell apart. */
+function inAccount(account: Account | null, inbox: Inbox): string {
+  const accounts = accountsIn(inbox);
+  return account && accounts.length > 1 ? ` in your ${shortName(account.account, accounts)} account` : '';
 }
 
 /** What to listen for at this point. */
 export function phrasesFor(talk: Talk, inbox: Inbox): string[] {
   if (talk.question) return YES_NO_PHRASES;
-  const groups = groupsNow(talk, inbox);
+  const groups = groupsNow({ ...talk, account: null }, inbox);
   // The current group's senders first: the list is cut off when it gets long.
   const mails = [
     ...groups.filter((g) => g.category === talk.group),
     ...groups.filter((g) => g.category !== talk.group),
   ].flatMap((g) => g.senders);
-  return commandPhrases(senderPhrases(mails));
+  return [...accountPhrases(accountsIn(inbox)), ...commandPhrases(senderPhrases(mails))];
 }
 
 /** Words to expect at this point, for an engine that can hear any. */
 export function hintsFor(talk: Talk, inbox: Inbox): string[] {
   if (talk.question) return ['yes', 'no', 'stop'];
-  const senders = groupsNow(talk, inbox).flatMap((g) => g.senders);
-  return [...new Set([...senders.slice(0, MAX_HINTS).map((s) => s.name), ...Object.values(CATEGORY_LABEL), ...HINTS])];
+  const senders = groupsNow({ ...talk, account: null }, inbox).flatMap((g) => g.senders);
+  const accounts = accountsIn(inbox).length > 1 ? ['this account', 'college account', 'personal account'] : [];
+  return [...new Set([...accounts, ...senders.slice(0, MAX_HINTS).map((s) => s.name), ...Object.values(CATEGORY_LABEL), ...HINTS])];
 }
 
 /** What was heard, with the senders' real names. */
@@ -147,7 +172,7 @@ function nextGroup(talk: Talk, inbox: Inbox, first = false): Reply {
   if (at < 0) {
     return {
       lines: ['That was the last group.'],
-      talk: { ...talk, queue: null, group: null, mail: null, listed: null, reading: null },
+      talk: { ...talk, queue: null, group: null, account: null, mail: null, listed: null, reading: null },
     };
   }
   const group = groups.find((g) => g.category === queue[at])!;
@@ -236,8 +261,21 @@ function describeMail(mail: MailSummary): string {
   return `the mail from ${senderName(mail.fromName)}, ${forSpeech(mail.subject) || 'with no subject'}`;
 }
 
-/** Work out exactly which mails are meant, and read that back as a yes-or-no question. */
-function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: Inbox): Reply {
+/** How many mails each account has, if there are several. */
+function perAccount(mails: MailSummary[]): string[] {
+  const accounts = accountsOf(mails);
+  if (accounts.length < 2) return [];
+  const parts = accounts.map((a) => `${mails.filter((m) => isSameAccount(m, a)).length} for ${shortName(a.account, accounts)}`);
+  return [`${parts.join(', ')}.`];
+}
+
+const WHICH_MAIL = 'Which mail do you mean? Say read them, then for example: delete number two.';
+
+/**
+ * Work out exactly which mails are meant, and read that back as a yes-or-no question.
+ * `named` is the account that was asked for, if any; `aside` if that's not what is being sorted.
+ */
+function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: Inbox, named: Account | null, aside: boolean): Reply {
   const { action, target } = command;
   const filter = target.filter ?? null;
   const talk = target.category ? focus(before, target.category) : before;
@@ -248,6 +286,8 @@ function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: In
   let mails: MailSummary[];
   let label = '';
   let whole = false;
+  /** A mail was pointed at, so the account only confirms which one. */
+  let pointed = false;
 
   if (target.number !== null) {
     if (target.sender !== null || command.except !== null) return say("Sorry, I didn't catch that. Try one step at a time.");
@@ -255,21 +295,28 @@ function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: In
     const mail = talk.listed.mails[target.number - 1];
     if (!mail) return say(`I haven't read out a number ${NUMBERS[target.number - 1]}.`);
     mails = [mail];
+    pointed = true;
   } else if (talk.mail && !target.plural && !target.category && !target.sender && !filter && command.except === null) {
     mails = [talk.mail];
+    pointed = true;
   } else if (group) {
     ({ mails, label } = group);
-    whole = target.sender === null && !filter;
+    whole = target.sender === null && !filter && !aside;
   } else if (target.category) {
-    return say(`No unread mails in ${CATEGORY_LABEL[target.category]}.`);
-  } else if (target.sender || filter) {
+    return say(`No unread mails in ${CATEGORY_LABEL[target.category]}${inAccount(talk.account, inbox)}.`);
+  } else if (target.sender || filter || (named && target.plural)) {
     mails = groups.flatMap((g) => g.mails);
     label = 'unread';
   } else {
-    return say('Which group? Say, for example: delete promotions.');
+    return say(target.single ? WHICH_MAIL : 'Which group? Say, for example: delete promotions.');
   }
   mails = mails.filter((m) => !talk.handled.has(mailKey(m)));
-  if (mails.length === 0) return say("That's already done.");
+  if (mails.length === 0) {
+    return say(pointed || !talk.account ? "That's already done." : `No unread mails${inAccount(talk.account, inbox)}.`);
+  }
+  if (pointed && named && !isSameAccount(mails[0], named)) {
+    return say(`That mail is${inAccount(mails[0], inbox)}, so I changed nothing.`);
+  }
 
   if (target.sender !== null) {
     const senders = countSenders(mails);
@@ -283,6 +330,8 @@ function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: In
     mails = applyFilter(mails, filter, inbox, true);
     if (mails.length === 0) return say(`I didn't find any mails ${describeFilter(filter)}.`);
   }
+
+  if (target.single && mails.length > 1) return say(WHICH_MAIL);
 
   let kept: MailSummary[] = [];
   if (command.except !== null) {
@@ -302,12 +351,17 @@ function ask(command: Extract<Command, { kind: 'act' }>, before: Talk, inbox: In
     if (mails.length === 0) return say('That would keep all of them, so there is nothing to do.');
   }
 
-  const what = mails.length === 1 ? describeMail(mails[0]) : `${mails.length} ${label} mails${filter ? ` ${describeFilter(filter)}` : ''}`;
+  const place = inAccount(pointed ? named : talk.account, inbox);
+  const what =
+    mails.length === 1
+      ? `${describeMail(mails[0])}${place && `,${place}`}`
+      : `${mails.length} ${label} mails${filter ? ` ${describeFilter(filter)}` : ''}${place}`;
   const and = kept.length > 0 ? `, and keep ${spokenSenders(countSenders(kept))}` : '';
-  const verb = { trash: `Move ${what}${mails.length === 1 ? ',' : ''} to Trash`, archive: `Archive ${what}`, markRead: `Mark ${what} as read` }[action];
+  const verb = { trash: `Move ${what}${mails.length === 1 ? ',' : ''} to Trash`, archive: `Archive ${what}`, markRead: `Mark ${what}${mails.length === 1 && place ? ',' : ''} as read` }[action];
   const lines = [
     `${verb}${and}?`,
     ...(mails.length > 1 ? [`That's ${spokenSenders(countSenders(mails), 4)}.`] : []),
+    ...(accountsOf(mails).length > 1 ? [`They are in ${accountsOf(mails).length} accounts.`] : []),
     YES_OR_NO,
   ];
   return { lines, talk: { ...talk, question: { action, mails, whole, lines }, misses: 0 } };
@@ -342,24 +396,98 @@ function missed(heard: string | null, talk: Talk): Reply {
   return { lines: heard === null ? [hint] : ["Sorry, I didn't catch that.", hint], talk: { ...talk, misses } };
 }
 
+/** The account that "this account" means: the one of the mail or mails being talked about. */
+function currentAccount(talk: Talk, accounts: Account[]): Account | null {
+  if (talk.mail) return accountsOf([talk.mail])[0];
+  if (talk.account) return talk.account;
+  const listed = talk.listed && 'mails' in talk.listed ? accountsOf(talk.listed.mails) : [];
+  if (listed.length === 1) return listed[0];
+  return accounts.length === 1 ? accounts[0] : null;
+}
+
+/** True if the command goes on about the mails of before, so also about the same account. */
+function goesOn(command: Command, talk: Talk): boolean {
+  if (talk.queue) return true;
+  switch (command.kind) {
+    case 'act': {
+      const { category, sender, filter } = command.target;
+      return !sender && !filter && (!category || category === talk.group);
+    }
+    case 'read':
+      return !command.category;
+    case 'overview':
+    case 'sort':
+    case 'readFrom':
+    case 'find':
+    case 'deadlines':
+      return false;
+    default:
+      return true;
+  }
+}
+
+function askWhichAccount(talk: Talk, accounts: Account[]): Reply {
+  const names = accounts.slice(0, NUMBERS.length).map((a, i) => `${NUMBERS[i]}, ${shortName(a.account, accounts)}`);
+  return {
+    lines: [
+      "I'm not sure which account you mean, so I changed nothing.",
+      `Your accounts are: ${names.join('; ')}.`,
+      'Say, for example: delete promotions in the first account.',
+    ],
+    talk,
+  };
+}
+
 /**
  * What to do about what was heard (null: silence), or about a command that was already
  * worked out. Changes nothing by itself.
  */
-export function respond(heard: string | Command | null, before: Talk, inbox: Inbox, now = Date.now()): Reply {
+export function respond(heard: string | Meant | null, before: Talk, inbox: Inbox, now = Date.now()): Reply {
   const given = typeof heard === 'string' ? null : heard;
   // A question is only ever answered by plain words.
   if (before.question) return answerQuestion(typeof heard === 'string' ? heard : null, before);
-  const said = typeof heard === 'string' ? withNames(heard, inbox) : null;
+  const full = typeof heard === 'string' ? withNames(heard, inbox) : null;
+  const everyone = inbox.groups.flatMap((g) => g.senders);
+  const accounts = accountsIn(inbox);
+  const taken = full === null ? null : takeAccount(full, accounts, everyone);
+  const where = taken ? taken.where : (given?.where ?? null);
+  const said = taken ? taken.rest : null;
   let command: Command = given ?? (said === null ? { kind: 'unknown' } : parseCommand(said));
   if (said !== null && command.kind === 'unknown') {
     // Just a name: "amazon".
-    const { senders, numbers, sure } = matchSenders(said, inbox.groups.flatMap((g) => g.senders));
+    const { senders, numbers, sure } = matchSenders(said, everyone);
     if (sure && senders.length > 0 && numbers.length === 0) command = { kind: 'readFrom', sender: said };
+    // Just an account: "what's in my college account".
+    else if (where && where !== 'unknown' && isLooking(said)) command = { kind: 'overview' };
   }
-  if (command.kind === 'unknown') return missed(said, before);
+  if (command.kind === 'unknown') return missed(full, before);
 
-  const talk = { ...before, misses: 0 };
+  const changes = command.kind === 'act' || command.kind === 'unclear';
+  if (where === 'unknown' && changes) return askWhichAccount({ ...before, misses: 0 }, accounts);
+  const named = where === 'this' ? currentAccount(before, accounts) : typeof where === 'object' ? where : null;
+  // For "this mail of this account", what's missing is the mail.
+  if (where === 'this' && !named && !(command.kind === 'act' && command.target.single)) {
+    return askWhichAccount({ ...before, misses: 0 }, accounts);
+  }
+  const account = named ?? (where !== 'all' && goesOn(command, before) ? before.account : null);
+  const reply = carryOn(command, { ...before, account, misses: 0 }, inbox, now, named, before.account);
+  // While sorting, an account is only meant for this once. Then it goes on as before.
+  const goBack = before.queue && reply.talk.queue && command.kind !== 'sort';
+  return goBack ? { ...reply, talk: { ...reply.talk, account: before.account } } : reply;
+}
+
+/** `named` is the account that was asked for now, `usual` the one it was about before. */
+function carryOn(
+  command: Exclude<Command, { kind: 'unknown' }>,
+  talk: Talk,
+  inbox: Inbox,
+  now: number,
+  named: Account | null,
+  usual: Account | null,
+): Reply {
+  const place = inAccount(talk.account, inbox);
+  /** Sorting, but this is about other accounts than the rest of it. */
+  const aside = talk.queue !== null && (talk.account && accountKey(talk.account)) !== (usual && accountKey(usual));
   const groups = groupsNow(talk, inbox);
   const say = (...lines: string[]): Reply => ({ lines, talk });
 
@@ -398,23 +526,24 @@ export function respond(heard: string | Command | null, before: Talk, inbox: Inb
       if (command.sender) mails = mails.filter(isFrom(matchSenders(command.sender, countSenders(mails)).senders));
       mails = applyFilter(mails, command.filter, inbox, false);
       const which = [command.sender ? `from ${command.sender}` : '', describeFilter(command.filter)].filter(Boolean).join(' ');
-      if (mails.length === 0) return say(`I didn't find any unread mails ${which}.`);
+      if (mails.length === 0) return say(`I didn't find any unread mails ${which}${place}.`);
       return readThese(talk, mails, `Mails ${which}`, inbox, now);
     }
     case 'act':
-      return ask(command, talk, inbox);
+      return ask(command, talk, inbox, named, aside);
     case 'sort':
-      if (groups.length === 0) return say('You have no unread mails.');
+      if (groups.length === 0) return say(`You have no unread mails${place}.`);
       return nextGroup({ ...talk, queue: groups.map((g) => g.category), group: null }, inbox, true);
     case 'keep':
       return talk.queue ? nextGroup(talk, inbox) : say('Okay, I left them.');
     case 'overview': {
       const total = groups.reduce((sum, g) => sum + g.mails.length, 0);
-      if (total === 0) return say('You have no unread mails.');
+      if (total === 0) return say(`You have no unread mails${place}.`);
       return say(
-        `You have ${countOf(total, 'unread mail')}.`,
+        `You have ${countOf(total, 'unread mail')}${place}.`,
+        ...perAccount(groups.flatMap((g) => g.mails)),
         `${groups.map((g) => `${g.mails.length} in ${g.label}`).join(', ')}.`,
-        ...(talk.queue ? [] : ['Say sort my mail to go through them.']),
+        ...(talk.queue ? [] : [`Say sort ${place ? 'this account' : 'my mail'} to go through them.`]),
       );
     }
     case 'deadlines': {
@@ -424,12 +553,12 @@ export function respond(heard: string | Command | null, before: Talk, inbox: Inb
         .filter((d): d is { mail: MailSummary; at: number } => d.at !== undefined)
         .sort((a, b) => a.at - b.at)
         .map((d) => d.mail);
-      if (due.length === 0) return say("I didn't find any deadlines in your unread mails.");
+      if (due.length === 0) return say(`I didn't find any deadlines in your unread mails${place}.`);
       const listed = due.slice(0, READ_AT_ONCE);
       const left = due.length - listed.length;
       return {
         lines: [
-          `${countOf(due.length, 'mail')} with a deadline.`,
+          `${countOf(due.length, 'mail')} with a deadline${place}.`,
           ...listed.map((mail, i) => mailLine(mail, i, inbox, now)),
           ...(left > 0 ? [`And ${left} more.`] : []),
         ],
@@ -441,14 +570,14 @@ export function respond(heard: string | Command | null, before: Talk, inbox: Inb
       const category = command.category ?? talk.group ?? groups[0]?.category;
       const group = groups.find((g) => g.category === category);
       if (!group) {
-        return say(category ? `No unread mails in ${CATEGORY_LABEL[category]}.` : 'You have no unread mails.');
+        return say(category ? `No unread mails in ${CATEGORY_LABEL[category]}${place}.` : `You have no unread mails${place}.`);
       }
-      const reading = { label: group.label, mails: group.mails, offset: 0 };
+      const reading = { label: `${group.label}${place}`, mails: group.mails, offset: 0, aside };
       return readOn({ ...focus(talk, group.category), reading }, inbox, now);
     }
     case 'readFrom': {
       const senders = countSenders(groups.flatMap((g) => g.mails));
-      if (senders.length === 0) return say('You have no unread mails.');
+      if (senders.length === 0) return say(`You have no unread mails${place}.`);
       const match = matchSenders(command.sender, senders);
       if (match.senders.length > 0 && match.numbers.length === 0) return readSenders(talk, match.senders, inbox, now);
       return listSenders(talk, senders, "Sorry, I didn't catch whose mail you mean.", 'Say, for example: read number one.');

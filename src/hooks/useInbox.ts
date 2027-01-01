@@ -10,6 +10,7 @@ import {
   signOutMicrosoft,
 } from '../auth/microsoft';
 import { HttpError } from '../lib/http';
+import { accountKey, isSameAccount, type Account } from '../mail/accounts';
 import { clearAccountMails, loadCachedMails, saveAccountMails } from '../mail/cache';
 import { createGmailProvider } from '../mail/gmail';
 import { groupMails } from '../mail/grouping';
@@ -17,8 +18,13 @@ import { createOutlookProvider } from '../mail/outlook';
 import { deleteSenderRule, loadSenderRules, saveSenderRule, type SenderRule } from '../mail/senderRules';
 import type { ActionKind, MailCategory, MailProvider, MailSummary, ProviderId } from '../mail/types';
 
-type Accounts = Record<ProviderId, string | null>;
-type Errors = Partial<Record<ProviderId, string>>;
+export type AccountError = {
+  message: string;
+  /** Signing in to the account again would fix it. */
+  signIn: boolean;
+};
+/** By accountKey(), or by provider for an account that couldn't be added. */
+type Errors = Record<string, AccountError>;
 
 /** The most recent action, offered for undo. */
 export type LastAction = { ids: number[]; kind: ActionKind; count: number; mails: MailSummary[] };
@@ -26,19 +32,19 @@ export type LastAction = { ids: number[]; kind: ActionKind; count: number; mails
 /** How often to retry queued changes while some are waiting. */
 const RETRY_INTERVAL_MS = 30_000;
 
-const signIn: Record<ProviderId, () => Promise<string | null>> = {
+const signIn: Record<ProviderId, (email?: string) => Promise<string | null>> = {
   gmail: signInGoogle,
-  outlook: signInMicrosoft,
+  outlook: () => signInMicrosoft(),
 };
-const signOut: Record<ProviderId, () => Promise<void>> = {
+const signOut: Record<ProviderId, (email: string) => Promise<void>> = {
   gmail: signOutGoogle,
-  outlook: signOutMicrosoft,
+  outlook: () => signOutMicrosoft(),
 };
 
 function describeError(provider: ProviderId, error: unknown): string {
   const code = (error as { code?: unknown })?.code;
   const message = error instanceof Error ? error.message : String(error);
-  if (provider === 'gmail' && (code === 'DEVELOPER_ERROR' || code === '10' || message.includes('DEVELOPER_ERROR'))) {
+  if (provider === 'gmail' && (code === 'DEVELOPER_ERROR' || code === '10' || /DEVELOPER_ERROR|UNREGISTERED_ON_API_CONSOLE/.test(message))) {
     return "Google doesn't recognise this build. In Google Cloud, check the Android OAuth client's package name (com.praneelstg.heymail) and SHA-1.";
   }
   if (
@@ -52,20 +58,31 @@ function describeError(provider: ProviderId, error: unknown): string {
   if (!(error instanceof HttpError) && /network request failed/i.test(message)) {
     return "Can't reach the server. Check your connection, then pull down to refresh.";
   }
+  if (code === 'GOOGLE_REFUSED') {
+    return `Google didn't allow access to this account (${message}). Check that it's still on this phone, then sign in again.`;
+  }
   return message;
 }
 
-function providersFor(accounts: Accounts): MailProvider[] {
-  const providers: MailProvider[] = [];
-  if (accounts.gmail) providers.push(createGmailProvider(accounts.gmail));
-  if (accounts.outlook) providers.push(createOutlookProvider(accounts.outlook));
-  return providers;
+function toError(provider: ProviderId, error: unknown): AccountError {
+  const code = (error as { code?: unknown })?.code;
+  return {
+    message: describeError(provider, error),
+    signIn: code === 'NEEDS_SIGN_IN' || code === 'GOOGLE_REFUSED',
+  };
 }
 
-function connectedList(accounts: Accounts) {
-  return (Object.entries(accounts) as [ProviderId, string | null][])
-    .filter((entry): entry is [ProviderId, string] => entry[1] !== null)
-    .map(([provider, account]) => ({ provider, account }));
+function providerFor({ provider, account }: Account): MailProvider {
+  return provider === 'gmail' ? createGmailProvider(account) : createOutlookProvider(account);
+}
+
+/** With `added`, once. Google's accounts come first. */
+function withAccount(accounts: Account[], added: Account): Account[] {
+  const all = [...accounts.filter((a) => !isSameAccount(a, added)), added];
+  // Signing in again leaves an account where it was.
+  const at = accounts.findIndex((a) => isSameAccount(a, added));
+  if (at >= 0) return accounts.map((a, i) => (i === at ? added : a));
+  return [...all.filter((a) => a.provider === 'gmail'), ...all.filter((a) => a.provider !== 'gmail')];
 }
 
 /**
@@ -73,13 +90,14 @@ function connectedList(accounts: Accounts) {
  * the mail actions with their sync state and undo.
  */
 export function useInbox() {
-  const [accounts, setAccounts] = useState<Accounts>({ gmail: null, outlook: null });
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [serverMails, setServerMails] = useState<MailSummary[]>([]);
   const [fetchStartedAt, setFetchStartedAt] = useState(0);
   const [errors, setErrors] = useState<Errors>({});
   const [restoring, setRestoring] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [busy, setBusy] = useState<ProviderId | null>(null);
+  /** The accountKey() being changed, or the provider an account is being added for. */
+  const [busy, setBusy] = useState<string | null>(null);
   const [lastAction, setLastAction] = useState<LastAction | null>(null);
   const [rules, setRules] = useState<SenderRule[]>([]);
   /** Everything done since the app started and not undone, oldest first. */
@@ -92,7 +110,7 @@ export function useInbox() {
     actionQueue.getVersion,
   );
 
-  const load = useCallback(async (current: Accounts) => {
+  const load = useCallback(async (current: Account[]) => {
     accountsRef.current = current;
     setConnectedAccounts(current);
     setRefreshing(true);
@@ -101,7 +119,7 @@ export function useInbox() {
     await actionQueue.sync().catch(() => undefined);
 
     const startedAt = Date.now();
-    const providers = providersFor(current);
+    const providers = current.map(providerFor);
     const results = await Promise.allSettled(providers.map((p) => p.list()));
 
     // Ignore results if the accounts changed while this load was running.
@@ -117,7 +135,7 @@ export function useInbox() {
         // Keep a copy on the phone for the next start and for offline use.
         saveAccountMails(id, account, result.value, startedAt).catch(() => undefined);
       } else {
-        nextErrors[id] = describeError(id, result.reason);
+        nextErrors[accountKey({ provider: id, account })] = toError(id, result.reason);
         // Offline or failing: keep showing what this account had, rather than nothing.
         merged.push(...previous.mails.filter((m) => m.provider === id && m.account === account));
       }
@@ -142,13 +160,15 @@ export function useInbox() {
         loadSenderRules(),
         actionQueue.load(),
       ]);
-      const restored: Accounts = {
-        gmail: gmail.status === 'fulfilled' ? gmail.value : null,
-        outlook: outlook.status === 'fulfilled' ? outlook.value : null,
-      };
+      const restored: Account[] = [
+        ...(gmail.status === 'fulfilled' ? gmail.value : []).map((account) => ({ provider: 'gmail' as const, account })),
+        ...(outlook.status === 'fulfilled' && outlook.value
+          ? [{ provider: 'outlook' as const, account: outlook.value }]
+          : []),
+      ];
       if (savedRules.status === 'fulfilled') setRules(savedRules.value);
 
-      const cached = await loadCachedMails(connectedList(restored)).catch(() => null);
+      const cached = await loadCachedMails(restored).catch(() => null);
       if (cached && cached.mails.length > 0) {
         // Leave out mails handled after this list was saved.
         await actionQueue.loadDoneSince(cached.fetchedAt).catch(() => undefined);
@@ -197,17 +217,19 @@ export function useInbox() {
 
   const refresh = useCallback(() => load(accountsRef.current), [load]);
 
+  /** Add an account, or sign in again to `email`. */
   const connect = useCallback(
-    async (provider: ProviderId) => {
-      setBusy(provider);
+    async (provider: ProviderId, email?: string) => {
+      const key = email ? accountKey({ provider, account: email }) : provider;
+      setBusy(key);
       try {
-        const email = await signIn[provider]();
-        if (!email) return; // backed out of the sign-in screen
-        const next = { ...accountsRef.current, [provider]: email };
+        const signedIn = await signIn[provider](email);
+        if (!signedIn) return; // backed out of the sign-in screen
+        const next = withAccount(accountsRef.current, { provider, account: signedIn });
         setAccounts(next);
         await load(next);
       } catch (error) {
-        setErrors((prev) => ({ ...prev, [provider]: describeError(provider, error) }));
+        setErrors((prev) => ({ ...prev, [key]: toError(provider, error) }));
       } finally {
         setBusy(null);
       }
@@ -216,14 +238,13 @@ export function useInbox() {
   );
 
   const disconnect = useCallback(
-    async (provider: ProviderId) => {
-      setBusy(provider);
-      const account = accountsRef.current[provider];
+    async (account: Account) => {
+      setBusy(accountKey(account));
       try {
-        await signOut[provider]();
-        if (account) await clearAccountMails(provider, account).catch(() => undefined);
+        await signOut[account.provider](account.account);
+        await clearAccountMails(account.provider, account.account).catch(() => undefined);
       } finally {
-        const next = { ...accountsRef.current, [provider]: null };
+        const next = accountsRef.current.filter((a) => !isSameAccount(a, account));
         setAccounts(next);
         setBusy(null);
         await load(next);
@@ -246,8 +267,9 @@ export function useInbox() {
       return true;
     } catch (error) {
       // Only reachable if the on-device database fails; nothing was changed.
-      const provider = targets[0].provider;
-      setErrors((prev) => ({ ...prev, [provider]: `Couldn't save that change: ${describeError(provider, error)}` }));
+      const { provider } = targets[0];
+      const message = `Couldn't save that change: ${describeError(provider, error)}`;
+      setErrors((prev) => ({ ...prev, [accountKey(targets[0])]: { message, signIn: false } }));
       return false;
     }
   }, []);

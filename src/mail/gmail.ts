@@ -33,15 +33,17 @@ function categoryOf(message: GmailMessage): MailCategory {
   return 'primary';
 }
 
-/** Call the Gmail API, retrying once with a fresh token if Google says the token is stale. */
-async function gmail<T>(path: string, options?: RequestOptions): Promise<T> {
-  const token = await getGoogleAccessToken();
+type Gmail = <T>(path: string, options?: RequestOptions) => Promise<T>;
+
+/** Call the Gmail API for one account, retrying once with a fresh token if Google says the token is stale. */
+async function request<T>(account: string, path: string, options?: RequestOptions): Promise<T> {
+  const token = await getGoogleAccessToken(account);
   try {
     return await requestJson<T>(BASE + path, token, options);
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) {
       await discardGoogleAccessToken(token);
-      return requestJson<T>(BASE + path, await getGoogleAccessToken(), options);
+      return requestJson<T>(BASE + path, await getGoogleAccessToken(account), options);
     }
     throw error;
   }
@@ -59,7 +61,7 @@ async function eachId(ids: string[], fn: (id: string) => Promise<unknown>): Prom
 }
 
 /** Add/remove labels on many mails in one call; falls back to one-by-one if an id is bad. */
-async function modifyLabels(ids: string[], change: { add?: string[]; remove?: string[] }) {
+async function modifyLabels(gmail: Gmail, ids: string[], change: { add?: string[]; remove?: string[] }) {
   if (ids.length === 0) return;
   const labels = { addLabelIds: change.add ?? [], removeLabelIds: change.remove ?? [] };
   try {
@@ -112,6 +114,7 @@ function toSummary(message: GmailMessage, account: string): MailSummary {
 }
 
 export function createGmailProvider(account: string): MailProvider {
+  const gmail: Gmail = (path, options) => request(account, path, options);
   return {
     id: 'gmail',
     account,
@@ -147,12 +150,12 @@ export function createGmailProvider(account: string): MailProvider {
     async untrash(ids) {
       await eachId(ids, (id) => gmail(`/messages/${id}/untrash`, { method: 'POST' }));
       // Make sure they land back in the inbox, not only out of Trash.
-      await modifyLabels(ids, { add: ['INBOX'] });
+      await modifyLabels(gmail, ids, { add: ['INBOX'] });
     },
 
-    archive: (ids) => modifyLabels(ids, { remove: ['INBOX'] }),
-    unarchive: (ids) => modifyLabels(ids, { add: ['INBOX'] }),
-    markRead: (ids) => modifyLabels(ids, { remove: ['UNREAD'] }),
-    markUnread: (ids) => modifyLabels(ids, { add: ['UNREAD'] }),
+    archive: (ids) => modifyLabels(gmail, ids, { remove: ['INBOX'] }),
+    unarchive: (ids) => modifyLabels(gmail, ids, { add: ['INBOX'] }),
+    markRead: (ids) => modifyLabels(gmail, ids, { remove: ['UNREAD'] }),
+    markUnread: (ids) => modifyLabels(gmail, ids, { add: ['UNREAD'] }),
   };
 }

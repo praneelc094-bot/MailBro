@@ -1,7 +1,9 @@
 import type { Request } from '../ai/commandPrompt';
+import type { Account } from '../mail/accounts';
 import type { SenderCount } from '../mail/grouping';
 import { mailKey, type MailSummary } from '../mail/types';
-import { commandPhrases, parseCommand, UNKNOWN, type Command, type Filter, type VoiceAction } from './commands';
+import { isLooking, takeAccount, type Where } from './account';
+import { commandPhrases, parseCommand, pointsAtOne, UNKNOWN, type Command, type Filter, type VoiceAction } from './commands';
 import { NUMBERS, type MailNotes } from './describe';
 import { matchSenders, restoreNames, spokenWords } from './senders';
 import { mentionsTime, parsePeriod } from './when';
@@ -44,33 +46,54 @@ function isPlain(text: string, senders: SenderCount[]): boolean {
     return match.sure && match.senders.length > 0;
   }
   const names = new Set(senders.flatMap((s) => spokenWords(s.name)));
-  return wordsOf(text).every((w) => COMMAND_WORDS.has(w) || names.has(w));
+  const words: string[] = wordsOf(text);
+  // "delete only this mail", but not "keep only amazon", which is about all the others.
+  const only = parseCommand(text).kind === 'act' && !words.includes('keep');
+  return words.every((w) => COMMAND_WORDS.has(w) || names.has(w) || (only && w === 'only'));
 }
+
+/** What to ask the language model about. The account is already taken out of `said`. */
+export type Ask = { said: string; perhaps: string; where?: Where };
 
 /**
  * Rules first: `say` is text for the fixed rules. If they don't understand all of it, `ask` is
  * what to ask the language model about, with another way it may have been heard.
  */
-export function decide(heard: Heard, senders: SenderCount[]): { say: string; ask: { said: string; perhaps: string } | null } {
+export function decide(heard: Heard, senders: SenderCount[], accounts: Account[] = []): { say: string; ask: Ask | null } {
   if (!heard.free) return { say: heard.said[0] ?? '', ask: null };
   const [full = '', ...others] = heard.said.map((text) => restoreNames(plainWords(text), senders));
   const strip = (text: string) => text.replace(POLITE, ' ').replace(/\s+/g, ' ').trim();
+  const take = (text: string) => takeAccount(text, accounts, senders);
+  const understood = (text: string) => {
+    const { where, rest } = take(text);
+    return isPlain(rest, senders) || (where !== null && where !== 'unknown' && isLooking(rest));
+  };
   const say = strip(full);
-  if (isPlain(say, senders)) return { say, ask: null };
+  if (understood(say)) return { say, ask: null };
+  const { where, rest } = take(say);
+  const isChange = parseCommand(rest).kind === 'act';
+  // Which account has to be cleared up first, and that needs no model.
+  if (where === 'unknown' && isChange) return { say, ask: null };
   // A less likely version may do for a question, but not for a change.
-  const other = others.map(strip).find((text) => isPlain(text, senders) && parseCommand(text).kind !== 'act');
+  const other = others.map(strip).find((text) => understood(text) && parseCommand(take(text).rest).kind !== 'act');
   if (other) return { say: other, ask: null };
   // One stray word is more likely noise than a request.
   const enough = wordsOf(say).length >= 2;
   // Without the model's answer, a half-understood change isn't even suggested.
-  const fallback = say && parseCommand(say).kind !== 'act' ? say : UNKNOWN;
-  return { say: fallback, ask: enough ? { said: full, perhaps: others.find((text) => text !== full) ?? '' } : null };
+  const fallback = say && !isChange ? say : UNKNOWN;
+  if (!enough) return { say: fallback, ask: null };
+  const perhaps = others.find((text) => text !== full);
+  return {
+    say: fallback,
+    ask: { said: take(full).rest, perhaps: perhaps ? take(perhaps).rest : '', ...(where ? { where } : {}) },
+  };
 }
 
 const ACTIONS: Partial<Record<Request['do'], VoiceAction>> = { delete: 'trash', archive: 'archive', mark_read: 'markRead' };
 const EXCEPTION = /\b(?:except|but|besides|unless|without|not|don't|keep|leave)\b/;
 /** Words that say which mails are meant without describing them. */
 const POINTING = /\b(?:all|everything|every|them|these|those|this|that|it|one)\b/;
+const SEVERAL = /\b(?:all|everything|every|them|these|those|mails|emails|messages)\b/;
 const VAGUE = new Set(
   'the and any all for from about with mail mails email emails message messages that this what when where who how anything something everything stuff things delete archive read find show tell older than old new'.split(' '),
 );
@@ -102,6 +125,8 @@ export function toCommand(request: Request, said: string, now: number): Command 
       (keep && !exception) ||
       (mentionsTime(text) && !period) ||
       topic.length < about.length ||
+      // An account that was mentioned but not recognised.
+      (/\baccounts?\b/.test(text) && !topic.some((w) => /^accounts?$/.test(w))) ||
       (!sender && !request.group && !filter && !POINTING.test(text));
     if (missed) return { kind: 'unclear' };
     return {
@@ -111,7 +136,9 @@ export function toCommand(request: Request, said: string, now: number): Command 
         category: request.group,
         number: null,
         sender,
-        plural: true,
+        // "get rid of it" is one mail, if one is being talked about.
+        plural: Boolean(request.group || sender || filter || keep) || SEVERAL.test(text),
+        ...(pointsAtOne(wordsOf(text)) ? { single: true } : {}),
         ...(filter ? { filter } : {}),
       },
       except: keep,

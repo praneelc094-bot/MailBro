@@ -12,6 +12,8 @@ type Props = {
   unavailableReason?: string;
   onConnect: () => void;
   onDisconnect: () => void;
+  /** Set if signing in again would fix `error`. */
+  onSignInAgain?: () => void;
 };
 
 export function AccountRow({
@@ -22,6 +24,7 @@ export function AccountRow({
   unavailableReason,
   onConnect,
   onDisconnect,
+  onSignInAgain,
 }: Props) {
   const info = PROVIDER_INFO[provider];
   const connected = email !== null;
@@ -44,7 +47,7 @@ export function AccountRow({
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${connected ? 'Disconnect' : 'Connect'} ${info.label}`}
+            accessibilityLabel={connected ? `Disconnect ${info.label}, ${email}` : `Connect ${info.label}`}
             disabled={disabled}
             onPress={connected ? onDisconnect : onConnect}
             style={({ pressed }) => [
@@ -61,6 +64,21 @@ export function AccountRow({
         )}
       </View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
+      {onSignInAgain && !busy ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Sign in again to ${email}`}
+          onPress={onSignInAgain}
+          style={({ pressed }) => [
+            styles.button,
+            styles.signInAgain,
+            { backgroundColor: info.color },
+            pressed && styles.buttonPressed,
+          ]}
+        >
+          <Text style={styles.buttonText}>Sign in again</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -104,6 +122,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
+  },
+  signInAgain: {
+    alignSelf: 'flex-start',
   },
   buttonQuiet: {
     backgroundColor: '#E4E6EA',

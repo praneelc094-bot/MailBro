@@ -86,3 +86,35 @@ test('questions and other requests', () => {
   expect(toCommand(request({ do: 'move_sender', sender: 'Amazon' }), 'move amazon', NOW)).toEqual({ kind: 'unclear' });
   expect(toCommand(request({}), 'write to my teacher', NOW)).toEqual({ kind: 'unable' });
 });
+
+describe('with several accounts', () => {
+  const accounts = ['me@gmail.com', 'rk@abc.ac.in'].map((account) => ({ provider: 'gmail' as const, account }));
+  const hear = (said: string) => decide({ said: [said], free: true }, senders, accounts);
+
+  test.each([
+    'Delete only this mail of this account.',
+    'Delete promotions in my college account',
+    "What's in my college account?",
+    // Asked back at once; the model couldn't know either.
+    'Delete promotions in my office account',
+  ])('the rules know what to do: %s', (said) => {
+    expect(hear(said).ask).toBeNull();
+    expect(hear(said).say).toContain('account');
+  });
+
+  test('the model gets the rest, and the account stays with it', () => {
+    expect(hear('bin the silly offers in my college account').ask).toEqual({
+      said: 'bin the silly offers',
+      perhaps: '',
+      where: accounts[1],
+    });
+  });
+});
+
+test('the model never turns one mail into many', () => {
+  const act = (said: string) => toCommand(request({ do: 'delete' }), said, NOW);
+  expect(act('get rid of this mail')).toMatchObject({ target: { plural: false, single: true } });
+  expect(act('get rid of it')).toMatchObject({ target: { plural: false } });
+  expect(act('get rid of all these')).toMatchObject({ target: { plural: true } });
+  expect(act('get rid of it all in some account')).toEqual({ kind: 'unclear' });
+});

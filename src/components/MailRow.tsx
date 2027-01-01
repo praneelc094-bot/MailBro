@@ -14,6 +14,8 @@ const ACTIONS: { kind: ActionKind; label: string; danger?: boolean }[] = [
 
 type Props = {
   mail: MailSummary;
+  /** The account it's in, if there are several. */
+  account?: string;
   /** One-line summary from the on-device model, once it has one. */
   summary?: string;
   /** What the mail wants done by when, if it says and that hasn't passed. */
@@ -26,6 +28,7 @@ type Props = {
 
 export const MailRow = memo(function MailRow({
   mail,
+  account,
   summary,
   deadline,
   selected,
@@ -41,7 +44,7 @@ export const MailRow = memo(function MailRow({
         style={styles.row}
         accessibilityRole="button"
         accessibilityState={{ expanded: selected }}
-        accessibilityLabel={`${info.label}. From ${mail.fromName}. ${mail.subject}${deadline ? `. Deadline ${formatDeadline(deadline)}` : ''}`}
+        accessibilityLabel={`${info.label}${account ? `, ${account}` : ''}. From ${mail.fromName}. ${mail.subject}${deadline ? `. Deadline ${formatDeadline(deadline)}` : ''}`}
         accessibilityHint={selected ? 'Hides the actions' : 'Shows actions for this mail'}
       >
         <View style={[styles.stripe, { backgroundColor: info.color }]} />
@@ -55,6 +58,11 @@ export const MailRow = memo(function MailRow({
           <Text style={styles.subject} numberOfLines={1}>
             {mail.subject}
           </Text>
+          {account ? (
+            <Text style={styles.account} numberOfLines={1}>
+              in {account}
+            </Text>
+          ) : null}
           {deadline ? <Text style={styles.deadline}>⏰ Deadline: {formatDeadline(deadline)}</Text> : null}
           {summary ? (
             <Text style={styles.summary} numberOfLines={selected ? 3 : 2} accessibilityLabel={`Summary: ${summary}`}>
@@ -137,6 +145,10 @@ const styles = StyleSheet.create({
   subject: {
     fontSize: 14,
     color: '#222',
+  },
+  account: {
+    fontSize: 12,
+    color: '#666',
   },
   deadline: {
     fontSize: 13,

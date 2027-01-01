@@ -8,7 +8,7 @@ export type MailCategory = 'primary' | 'updates' | 'social' | 'forums' | 'promot
 
 /** One mail as shown in the unified inbox. Same shape for Gmail and Outlook. */
 export type MailSummary = {
-  /** The provider's own message id. Unique only within one provider. */
+  /** The provider's own message id. Unique only within one account. */
   id: string;
   provider: ProviderId;
   /** Email address of the signed-in account this mail belongs to. */
@@ -85,6 +85,7 @@ export function runAction(provider: MailProvider, kind: ActionKind, ids: string[
   }
 }
 
-export function mailKey(mail: Pick<MailSummary, 'provider' | 'id'>): string {
-  return `${mail.provider}:${mail.id}`;
+/** Tells mails apart across all accounts. */
+export function mailKey(mail: Pick<MailSummary, 'provider' | 'account' | 'id'>): string {
+  return `${mail.provider}:${mail.account}:${mail.id}`;
 }

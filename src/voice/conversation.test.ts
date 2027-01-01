@@ -298,3 +298,96 @@ test('a question is only answered by plain words, never by the model', () => {
   const reply = respond({ kind: 'yes' }, phone.talk, phone.inbox, NOW);
   expect(reply.effect).toBeUndefined();
 });
+
+test('with several accounts, it says how the mails are spread', () => {
+  const [one, two, three] = mails('promotions', 'Amazon', 'Amazon', 'Swiggy');
+  one.account = two.account = 'me@gmail.com';
+  three.account = 'college@x.ac.in';
+  const phone = new Phone([one, two, three]);
+  expect(phone.say("what's new")).toContain('2 for me, 1 for college.');
+  expect(phone.say('delete promotions')).toContain('They are in 2 accounts.');
+  phone.say('no');
+  expect(phone.say('delete all except swiggy')).not.toContain('accounts');
+});
+
+describe('one account at a time', () => {
+  const home = { provider: 'gmail' as const, account: 'me@gmail.com' };
+  const college = { provider: 'gmail' as const, account: 'rk@abc.ac.in' };
+  const at = (where: typeof home, list: MailSummary[]) => list.map((m) => ({ ...m, ...where }));
+  const phoneWith = (...list: MailSummary[]) => new Phone(list, { accounts: [home, college] });
+
+  test('delete only this mail of this account', () => {
+    const mine = at(home, mails('promotions', 'Amazon', 'Swiggy'));
+    const theirs = at(college, mails('promotions', 'Amazon', 'Library'));
+    const phone = phoneWith(...mine, ...theirs);
+    phone.say('read promotions');
+    phone.say('read the third one');
+    expect(phone.say('delete only this mail of this account')).toBe(
+      `Move the mail from Amazon, Subject ${theirs[0].id}, in your rk account, to Trash? Yes or no?`,
+    );
+    phone.say('yes');
+    expect(phone.done).toEqual([{ action: 'trash', ids: [theirs[0].id] }]);
+  });
+
+  test('"this mail" is never a whole group', () => {
+    const phone = phoneWith(...at(home, mails('promotions', 'Amazon', 'Swiggy')));
+    expect(phone.say('delete only this mail of this account')).toContain('Which mail do you mean?');
+    phone.say('read promotions');
+    expect(phone.say('delete only this mail of this account')).toContain('Which mail do you mean?');
+    expect(phone.talk.question).toBeNull();
+  });
+
+  test('a mail in another account than the one named is left alone', () => {
+    const phone = phoneWith(...at(home, mails('promotions', 'Amazon')), ...at(college, mails('updates', 'Library')));
+    phone.say('read the mail from amazon');
+    expect(phone.say('delete this mail from my college account')).toBe('That mail is in your me account, so I changed nothing.');
+    expect(phone.talk.question).toBeNull();
+  });
+
+  test('a group, a sender or everything in one account', () => {
+    const mine = at(home, mails('promotions', 'Amazon', 'Swiggy'));
+    const theirs = at(college, mails('promotions', 'Amazon', 'Library'));
+    const notes = at(college, mails('updates', 'Library'));
+    const phone = phoneWith(...mine, ...theirs, ...notes);
+    expect(phone.say("what's in my college account")).toContain('You have 3 unread mails in your rk account. ');
+    expect(phone.say('delete everything in my college account')).toContain('Move 3 unread mails in your rk account to Trash?');
+    phone.say('no');
+    expect(phone.say('archive promotions in my college account')).toContain('Archive 2 Promotions mails in your rk account?');
+    phone.say('no');
+    // "These" are still the ones in that account; a new command is about all of them again.
+    expect(phone.say('delete these')).toContain('Move 2 Promotions mails in your rk account to Trash?');
+    phone.say('no');
+    expect(phone.say('delete promotions from all accounts')).toContain('Move 4 Promotions mails to Trash?');
+    phone.say('no');
+    expect(phone.say("what's new")).toContain('You have 5 unread mails.');
+  });
+
+  test('an unclear account changes nothing', () => {
+    const phone = phoneWith(...at(home, mails('promotions', 'Amazon')), ...at(college, mails('promotions', 'Library')));
+    const asked = "I'm not sure which account you mean, so I changed nothing. Your accounts are: one, me; two, rk.";
+    expect(phone.say('delete promotions in my office account')).toContain(asked);
+    expect(phone.say('delete promotions in this account')).toContain(asked);
+    const given = { kind: 'act', action: 'trash', except: null, where: 'unknown' } as const;
+    const target = { category: 'promotions', number: null, sender: null, plural: true } as const;
+    expect(respond({ ...given, target }, phone.talk, phone.inbox).talk.question).toBeNull();
+  });
+
+  test('sorting one account, and one account while sorting all', () => {
+    const mine = at(home, mails('promotions', 'Amazon', 'Swiggy'));
+    const theirs = at(college, mails('promotions', 'Library'));
+    const notes = at(home, mails('updates', 'Bank'));
+    const one = phoneWith(...mine, ...theirs, ...notes);
+    expect(one.say('sort my college account')).toContain('Promotions, 1 mail: 1 from Library.');
+    one.say('delete all');
+    expect(one.say('yes')).toContain('That was the last group.');
+    expect(one.done).toEqual([{ action: 'trash', ids: ids(theirs) }]);
+    expect(one.say('sort my mail')).toContain('Updates, 1 mail');
+
+    const all = phoneWith(...mine, ...theirs);
+    all.say('sort my mail');
+    all.say('delete all in my college account');
+    // The rest of the group is still to be decided on.
+    expect(all.say('yes')).toContain('2 left in Promotions.');
+    expect(all.say('delete all')).toContain('Move 2 Promotions mails to Trash?');
+  });
+});

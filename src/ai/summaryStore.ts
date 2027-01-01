@@ -8,10 +8,10 @@ const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export async function loadSummaries(now = Date.now()): Promise<Map<string, string>> {
   const db = await getDatabase();
   await db.runAsync('DELETE FROM summaries WHERE created_at < ?', now - KEEP_MS);
-  const rows = await db.getAllAsync<{ provider: string; id: string; summary: string }>(
-    'SELECT provider, id, summary FROM summaries',
+  const rows = await db.getAllAsync<{ provider: MailSummary['provider']; account: string; id: string; summary: string }>(
+    'SELECT provider, account, id, summary FROM summaries',
   );
-  return new Map(rows.map((r) => [mailKey({ provider: r.provider as MailSummary['provider'], id: r.id }), r.summary]));
+  return new Map(rows.map((r) => [mailKey(r), r.summary]));
 }
 
 export async function saveSummary(

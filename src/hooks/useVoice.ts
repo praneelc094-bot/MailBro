@@ -5,7 +5,6 @@ import { AppState } from 'react-native';
 import type { Request } from '../ai/commandPrompt';
 import { countSenders } from '../mail/grouping';
 import type { ActionKind, MailCategory, MailSummary } from '../mail/types';
-import type { Command } from '../voice/commands';
 import {
   hintFor,
   hintsFor,
@@ -17,6 +16,7 @@ import {
   withNames,
   type Effect,
   type Inbox,
+  type Meant,
   type Talk,
 } from '../voice/conversation';
 import { askForMicrophone, listen, prepareListening, releaseListening, type Listening } from '../voice/listen';
@@ -218,10 +218,10 @@ export function useVoice(inbox: Inbox, actions: VoiceActions) {
     };
 
     /** Work out what was meant: by the rules if possible, otherwise by the model. Null if stopped meanwhile. */
-    const understand = async (heard: Heard): Promise<string | Command | null> => {
+    const understand = async (heard: Heard): Promise<string | Meant | null> => {
       if (talk.current.question) return heard.said[0];
       const senders = countSenders(latest.current.inbox.groups.flatMap((g) => g.mails));
-      const { say: plain, ask } = decide(heard, senders);
+      const { say: plain, ask } = decide(heard, senders, latest.current.inbox.accounts);
       const { interpret } = latest.current.actions;
       if (ask === null || !interpret) return plain;
       if (!(await enterApp())) return null;
@@ -233,7 +233,7 @@ export function useVoice(inbox: Inbox, actions: VoiceActions) {
       ]);
       if (!current()) return null;
       setPhase('speaking');
-      return request ? toCommand(request, ask.said, Date.now()) : plain;
+      return request ? { ...toCommand(request, ask.said, Date.now()), where: ask.where } : plain;
     };
 
     /** Read these out. False if the conversation was stopped meanwhile. */

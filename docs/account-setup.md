@@ -28,6 +28,27 @@ Do this signed in as **the Gmail account Hey Mail should read**. Google's
 Nothing needs copying back into the app. Google recognises it by the package
 name and SHA-1.
 
+### More than one Google account
+
+**Personal** only works for the account that owns the project. For others, use an
+**External** project (if yours is Personal, make a new project and repeat the steps
+above with External; the package name and SHA-1 can only be in one project, so delete
+the old Android client first).
+
+- While its publishing status is **Testing**, add each account under **Audience → Test
+  users**. Every account then has to sign in again after 7 days.
+- **Audience → Publish app** ("In production") ends the 7-day limit. Google then shows a
+  "hasn't verified this app" warning when an account is added: **Advanced → Go to Hey
+  Mail**. Don't submit it for verification; without it, up to 100 accounts can be added.
+- A college or work account may need its admin to allow the app.
+
+In Hey Mail, tap **Add another Google account**.
+
+By voice, say which account with "account" after it: "delete promotions in my **college
+account**" (also personal, work, gmail, or the name before the @), "in the **second
+account**" (counted as on the screen), "only this mail of **this account**", "in **all
+accounts**". Without one, a command covers all accounts.
+
 ## Microsoft (Outlook)
 
 1. Open <https://entra.microsoft.com> → **App registrations → New registration**.

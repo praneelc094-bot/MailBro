@@ -18,6 +18,8 @@ export type Target = {
   sender: string | null;
   /** "all", "these", "them": clearly more than one mail. */
   plural: boolean;
+  /** "this mail", "only this": exactly one mail, never a whole group. */
+  single?: boolean;
   filter?: Filter;
 };
 
@@ -195,8 +197,16 @@ function takeCategory(words: string[]): { category: MailCategory | null; rest: s
 const PLURAL = new Set(['all', 'everything', 'them', 'these', 'those', 'mails', 'emails', 'messages']);
 /** Words after "delete" that don't narrow down what to delete. */
 const FILLER = new Set(
-  'it this that the of a one ones mail email message group please as read from my in'.split(' '),
+  'it this that the of a one ones mail email message group please as read from my in only'.split(' '),
 );
+
+/** True if the words point at one mail: "this mail", "only this one". */
+export function pointsAtOne(words: string[]): boolean {
+  if (words.some((w) => PLURAL.has(w))) return false;
+  const at = words.findIndex((w) => w === 'this' || w === 'that');
+  if (at < 0) return words.includes('only') && words.includes('it');
+  return words.includes('only') || words.slice(at + 1).some((w) => ['mail', 'email', 'message'].includes(w));
+}
 
 function parseAct(action: VoiceAction, words: string[]): Command {
   const cut = words.findIndex((w) => w === 'except' || w === 'but');
@@ -213,6 +223,7 @@ function parseAct(action: VoiceAction, words: string[]): Command {
       // Several numbers at once aren't supported: treat them as not understood, never as "all".
       sender: numbers.length > 1 ? UNKNOWN : sender || null,
       plural: others.some((w) => PLURAL.has(w)),
+      ...(pointsAtOne(others) ? { single: true } : {}),
     },
     except: cut < 0 ? null : words.slice(cut + 1).join(' '),
   };

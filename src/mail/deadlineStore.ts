@@ -9,12 +9,18 @@ const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export async function loadDeadlines(now = Date.now()): Promise<Map<string, Deadline | null>> {
   const db = await getDatabase();
   await db.runAsync('DELETE FROM deadlines WHERE checked_at < ?', now - KEEP_MS);
-  const rows = await db.getAllAsync<{ provider: string; id: string; due_at: number | null; has_time: number }>(
-    'SELECT provider, id, due_at, has_time FROM deadlines',
+  const rows = await db.getAllAsync<{
+    provider: ProviderId;
+    account: string;
+    id: string;
+    due_at: number | null;
+    has_time: number;
+  }>(
+    'SELECT provider, account, id, due_at, has_time FROM deadlines',
   );
   return new Map(
     rows.map((r) => [
-      mailKey({ provider: r.provider as ProviderId, id: r.id }),
+      mailKey(r),
       r.due_at === null ? null : { at: r.due_at, hasTime: r.has_time === 1 },
     ]),
   );

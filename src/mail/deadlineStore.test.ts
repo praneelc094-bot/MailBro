@@ -10,8 +10,8 @@ test('remembers deadlines, and mails that have none', async () => {
   await saveDeadline(mail('old'), null, now - 31 * 24 * 60 * 60 * 1000);
   expect(await loadDeadlines(now)).toEqual(
     new Map([
-      ['gmail:a', { at: now + 1000, hasTime: true }],
-      ['gmail:b', null],
+      ['gmail:me:a', { at: now + 1000, hasTime: true }],
+      ['gmail:me:b', null],
     ]),
   );
 });
